@@ -9,13 +9,13 @@ import { resolveAssets } from "@/lib/assets";
  *  - scope "all": every designed slide (approved + in review)
  *  - scope "approved": only approved slides (export)
  */
-export function buildVideoSpec(
+export async function buildVideoSpec(
   project: Project,
   scope: "slide" | "all" | "approved",
   index = 0,
   format: "video" | "web" = "video",
   opts: { editable?: boolean } = {},
-): VideoSpec | null {
+): Promise<VideoSpec | null> {
   // a web page always shows every designed section; the selected slide is scrolled into view
   if (format === "web" && scope === "slide") scope = "all";
   const pick = project.slides.filter((s) => {
@@ -27,7 +27,7 @@ export function buildVideoSpec(
   if (!pick.length) return null;
   // voiceover plays in the video player (the web page doesn't speak yet); off → the slides play silently
   const voice = project.voiceover.on && format === "video";
-  const slides = pick.map((s) => resolveAssets(voice ? s.spec! : { ...s.spec!, voice: undefined }, project.id));
+  const slides = await Promise.all(pick.map((s) => resolveAssets(voice ? s.spec! : { ...s.spec!, voice: undefined }, project.id)));
   const focus = scope === "slide" || format === "web" ? pick.findIndex((s) => s.index === index) : undefined;
   return {
     format,

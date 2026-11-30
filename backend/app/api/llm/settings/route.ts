@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 /** Which model the agents use (local / Claude / ChatGPT / Groq). API keys are write-only: only `hasXKey` flags are returned. */
 export async function GET() {
-  return NextResponse.json(publicLlmSettings());
+  return NextResponse.json(publicLlmSettings(await getLlmSettings()));
 }
 
 const PatchBody = z.object({
@@ -28,7 +28,7 @@ const envKey = (p: LlmProvider) =>
 export async function PATCH(req: Request) {
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
-  const cur = getLlmSettings();
+  const cur = await getLlmSettings();
   const d = parsed.data;
   const provider = d.provider ?? cur.provider;
   const hasKey = (patch: string | undefined, stored: string | null) => (patch === undefined ? !!stored : !!patch.trim() || !!envKey(provider));
@@ -44,9 +44,9 @@ export async function PATCH(req: Request) {
       openai: { apiKey: d.openaiApiKey, model: d.openaiModel },
       groq: { apiKey: d.groqApiKey, model: d.groqModel },
     }[provider];
-    const cloud = resolveCloud(provider, patch, cur);
+    const cloud = await resolveCloud(provider, patch, cur);
     const check = await validateCloud(cloud);
     if (!check.ok) return apiError(check.reachable ? 400 : 503, check.reachable ? "invalid_key" : "unreachable", check.error ?? "This API key could not be verified.");
   }
-  return NextResponse.json(publicLlmSettings(saveLlmSettings(d)));
+  return NextResponse.json(publicLlmSettings(await saveLlmSettings(d)));
 }

@@ -24,7 +24,7 @@ const Body = z.object({
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const project = getProject(id);
+  const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
@@ -37,19 +37,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const beat = setInterval(() => send("progress", { tokens: 0, elapsed: Math.round((Date.now() - started) / 1000) }), 2000);
     try {
       const media = parsed.data.media ?? [];
-      if (parsed.data.record !== false) addMessage(id, "user", "text", message, { index: slide, ...(media.length ? { media } : {}) });
+      const messageId = parsed.data.record !== false ? await addMessage(id, "user", "text", message, { index: slide, ...(media.length ? { media } : {}) }) : null;
       const res = await runAgentTurn(id, message, slide, {
         status: (phase, text) => {
           setActivity({ projectId: id, phase, label: text });
           send("status", { phase, text });
         },
         tool: (name, args) => send("tool", { name, args }),
-      }, media);
-      send("done", { ...getProject(id), agent: res });
+      }, media, messageId);
+      send("done", { ...(await getProject(id)), agent: res });
     } catch (e) {
       if (e instanceof ActionError) {
-        addMessage(id, "assistant", "text", e.message);
-        send("done", getProject(id));
+        await addMessage(id, "assistant", "text", e.message);
+        send("done", await getProject(id));
       } else throw e;
     } finally {
       clearInterval(beat);

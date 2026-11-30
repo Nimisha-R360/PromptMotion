@@ -75,6 +75,9 @@ Thumbs.db
 # remocn gallery thumbnails (npm run remocn:thumbs)
 /backend/public/remocn-thumbs/
 
-dashboarddesigns/
 architecture.png
 agent-architecture.png
+memory-architecture.png
+memory-architecture.mmd
+dashboarddesigns/
+agent-task.txt

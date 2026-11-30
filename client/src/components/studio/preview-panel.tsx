@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Clapperboard, Film, Loader2, Sparkles, Upload, Clock, Monitor, Tablet, Smartphone, RotateCw, GraduationCap, Lightbulb, Rocket, ChartColumn, Pencil, Mic, type LucideIcon } from "lucide-react";
+import { Clapperboard, Film, SunDim, Loader2, Sparkles, Upload, Clock, Monitor, Tablet, Smartphone, RotateCw, GraduationCap, Lightbulb, Rocket, ChartColumn, Pencil, Mic, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -9,6 +9,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { Registry } from "@/lib/api";
+import type { Theme } from "@backend/runtime/themes";
 import type { Studio } from "@/hooks/use-studio";
 import { MOODS, type Mood, type ProjectSummary } from "@backend/lib/types";
 import {
@@ -48,6 +49,36 @@ export function PreviewPanel({ studio, registry, recent, onOpenPanel }: { studio
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [editing, setEditing] = useState<{ index: number; target: TextTarget; key: number } | null>(null);
   const isBusy = !!busy;
+  // ambient mode: a soft glow in the video's colours behind the player, following its scene and play state
+  const [ambientOn, setAmbientOn] = useState(() => {
+    try {
+      return localStorage.getItem(AMBIENT_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const toggleAmbient = () =>
+    setAmbientOn((on) => {
+      try {
+        localStorage.setItem(AMBIENT_KEY, on ? "0" : "1");
+      } catch {
+        /* per-viewer convenience only */
+      }
+      return !on;
+    });
+  const [playback, setPlayback] = useState({ scene: 0, playing: false });
+  useEffect(() => {
+    const onTime = (e: MessageEvent) => {
+      if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
+      const d = e.data as { type?: unknown; scene?: unknown; playing?: unknown } | null;
+      if (d?.type !== "pm:time") return;
+      const scene = typeof d.scene === "number" ? d.scene : 0;
+      const playing = d.playing === true;
+      setPlayback((p) => (p.scene === scene && p.playing === playing ? p : { scene, playing }));
+    };
+    window.addEventListener("message", onTime);
+    return () => window.removeEventListener("message", onTime);
+  }, []);
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       const frame = frameRef.current;
@@ -108,6 +139,17 @@ export function PreviewPanel({ studio, registry, recent, onOpenPanel }: { studio
           </TabsList>
         </Tabs>
         <div className="ml-auto flex items-center gap-2">
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn("size-8", ambientOn && "text-primary")}
+            onClick={toggleAmbient}
+            aria-pressed={ambientOn}
+            aria-label={ambientOn ? "Turn ambient mode off" : "Turn ambient mode on"}
+            title={ambientOn ? "Ambient mode: on" : "Ambient mode: off"}
+          >
+            <SunDim className="size-4" />
+          </Button>
           {device !== "desktop" && (
             <Button variant="ghost" size="icon" className="size-8" onClick={() => setLandscape((l) => !l)} aria-label={landscape ? "Rotate to portrait" : "Rotate to landscape"} title={landscape ? "Portrait" : "Landscape"}>
               <RotateCw className={cn("size-3.5 transition-transform", landscape && "rotate-90")} />
@@ -130,7 +172,8 @@ export function PreviewPanel({ studio, registry, recent, onOpenPanel }: { studio
       </div>
 
       {/* player, and the slide's quick actions under it */}
-      <div className="pm-grid-bg relative flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-4 lg:p-6">
+      <div className="pm-grid-bg relative isolate flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden p-4 lg:p-6">
+        {ambientOn && src && <AmbientGlow theme={theme} scene={view === "all" ? playback.scene : previewIndex} playing={playback.playing} />}
         {(() => {
           const screen = (
             <>
@@ -214,7 +257,7 @@ export function PreviewPanel({ studio, registry, recent, onOpenPanel }: { studio
                         !s.spec && "border-dashed",
                       )}
                     >
-                      {s.spec ? <SlideThumb layout={s.spec.layout} theme={theme} /> : <span className="flex size-full items-center justify-center text-[10px] text-muted-foreground">Not designed yet</span>}
+                      {s.spec ? <SlideThumb spec={s.spec} theme={theme} projectId={project.id} /> : <span className="flex size-full items-center justify-center text-[10px] text-muted-foreground">Not designed yet</span>}
                       <span className="absolute top-1 left-1 flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-px text-[10px] text-white tabular-nums">
                         <span className={cn("size-1.5 rounded-full", STATUS_STYLE[s.status])} />
                         {String(s.index + 1).padStart(2, "0")}
@@ -249,6 +292,40 @@ export function PreviewPanel({ studio, registry, recent, onOpenPanel }: { studio
           }}
         />
       )}
+    </div>
+  );
+}
+
+const AMBIENT_KEY = "pm:ambient";
+/** where the colour pools sit for each scene (cycled), so the light moves when the video changes scene */
+const AMBIENT_SPOTS = [
+  ["12% 30%", "88% 70%", "50% 50%"],
+  ["85% 25%", "15% 75%", "50% 50%"],
+  ["20% 80%", "80% 20%", "50% 50%"],
+  ["90% 55%", "10% 45%", "50% 50%"],
+] as const;
+
+/** Ambient mode: blurred pools of the theme's colours spilling out around the player, brighter while the video plays. */
+function AmbientGlow({ theme, scene, playing }: { theme?: Theme; scene: number; playing: boolean }) {
+  const [a, b, c] = AMBIENT_SPOTS[scene % AMBIENT_SPOTS.length];
+  const colors = theme ? [theme.accent, theme.accent2, theme.bg2] : ["var(--primary)", "var(--primary)", "var(--muted)"];
+  return (
+    <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+      {/* keyed by scene: each scene's light fades in over the previous one */}
+      <div key={scene} className={cn("pm-ambient-in absolute inset-0 transition-opacity duration-1000", playing ? "opacity-100" : "opacity-75")}>
+        <div
+          className="pm-ambient absolute inset-0 blur-[70px]"
+          style={{
+            background: [
+              `radial-gradient(30% 45% at ${a}, color-mix(in oklab, ${colors[0]} 85%, transparent), transparent 70%)`,
+              `radial-gradient(30% 45% at ${b}, color-mix(in oklab, ${colors[1]} 80%, transparent), transparent 70%)`,
+              `radial-gradient(62% 72% at ${c}, color-mix(in oklab, ${colors[2]} 70%, ${colors[0]} 30%), transparent 72%)`,
+            ].join(", "),
+            // the light drifts only while the video plays
+            animationPlayState: playing ? "running" : "paused",
+          }}
+        />
+      </div>
     </div>
   );
 }

@@ -10,6 +10,8 @@ export interface BusyState {
   kind: "outline" | "slide" | "upload" | "create" | "agent" | "voice";
   /** tool the Director agent is currently running */
   tool?: string;
+  /** every tool the agent has called so far this turn, in order (chain of thought in the chat) */
+  steps?: { name: string; args: unknown }[];
   index?: number;
   status: string;
   /** model phase reported by the server: planning, designing, redesigning, validating… */
@@ -73,7 +75,7 @@ export function useStudio() {
           {
             onStatus: (status, phase) => setBusy((b) => (b ? { ...b, status, phase } : b)),
             onProgress: (tokens) => setBusy((b) => (b ? { ...b, tokens } : b)),
-            onTool: (tool) => setBusy((b) => (b ? { ...b, tool } : b)),
+            onTool: (tool, args) => setBusy((b) => (b ? { ...b, tool, steps: [...(b.steps ?? []), { name: tool, args }] } : b)),
           },
           ac.signal,
         );

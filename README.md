@@ -15,9 +15,13 @@ Every slide is composed from modular animation components built on **Remotion, a
 
 ```bash
 npm run install:all   # installs agents/, backend/ and client/
+docker compose up -d  # PostgreSQL 17 + pgvector on :5433 (data in the prompt-motion-pgdata volume)
 npm run llm      # terminal 1: local model on :8081 (Qwen2.5-3B-Instruct via llama.cpp)
 npm run dev      # terminal 2: builds the player runtime, starts the API (Next.js, :3001) and the UI (Vite, :3000)
 ```
+
+The schema is created on the first start (`backend/db/migrations`). Coming from the earlier SQLite version? Copy its data
+once with `npm --prefix backend run db:import-sqlite` (reads `backend/data/prompt-motion.db`, safe to re-run).
 
 Open http://localhost:3000. The Vite dev server proxies `/api` to the backend (`BACKEND_URL`, default `http://127.0.0.1:3001`).
 
@@ -30,8 +34,8 @@ or `npm --prefix client run dev`, and add a package to one side with e.g. `npm -
 | Folder | What lives there |
 |---|---|
 | `client/` | The UI: Vite + React + [shadcn/ui](https://ui.shadcn.com) (`src/components/ui`), the studio panels (`src/components/studio`), the `use-studio` state hook and the typed API client (`src/lib/api.ts`). Imports shared types from the backend via the `@backend/*` alias. |
-| `backend/` | Next.js (API route handlers only, `app/api`), the SQLite database layer (`lib/db.ts`, `lib/data`, `db/migrations`, `data/`), parsers, the HTML composer, and the video runtime it bundles (`runtime/`, `components/remocn` · `magicui` · `lottie` · `useanimations`, `scripts/`). |
-| `agents/` | Everything model-side: the Director agent (`director/`: Strands harness, tools, model), the slide designer (`designer/`), the LLM providers (`llm.ts`, `llm-providers.ts`), the shared project actions (`actions.ts`) and the local model launcher (`scripts/llm-server.sh`). The backend imports it via `@agents/*`. |
+| `backend/` | Next.js (API route handlers only, `app/api`), the PostgreSQL + pgvector data layer (`lib/db.ts`, `lib/data`, `db/migrations`; uploads in `data/`), parsers, the HTML composer, and the video runtime it bundles (`runtime/`, `components/remocn` · `magicui` · `lottie` · `useanimations`, `scripts/`). |
+| `agents/` | Everything model-side: the Director agent (`director/`: Strands harness, tools, model), the slide designer (`designer/`), the LLM providers (`llm.ts`, `llm-providers.ts`), the shared project actions (`actions.ts`), the agent's memory (`memory/`, design in `agents/memory/README.md`) and the local model launcher (`scripts/llm-server.sh`). The backend imports it via `@agents/*`. |
 
 Keyboard: `Ctrl/⌘ K` command palette · `/` focus the message box · `←`/`→` slides · `Alt N` new video · `Esc` stop · `?` all shortcuts.
 
@@ -49,7 +53,12 @@ If the model is offline, the app still works: a rule-based designer takes over, 
 | `LLM_MODEL_PATH` | `~/models/qwen2.5-3b-q4km.gguf` | GGUF used by `npm run llm` |
 | `LLM_BASE_URL` | `http://127.0.0.1:8081/v1` | any OpenAI-compatible llama.cpp server |
 | `LLM_TIMEOUT_MS` | `240000` | per request |
-| `DATA_DIR` | `backend/data` | SQLite DB + uploaded images |
+| `DATABASE_URL` | `postgres://prompt_motion:prompt_motion@127.0.0.1:5433/prompt_motion` | PostgreSQL with the `vector` extension (pgvector ≥ 0.7) |
+| `DATABASE_POOL_MAX` | `10` | connections per server process |
+| `DATA_DIR` | `backend/data` | uploaded images, voiceovers, downloaded models |
+| `EMBEDDING_PROVIDER` | `local` | memory embeddings: `local` (MiniLM on the CPU), `openai` (text-embedding-3-small, 384 dims) or `off` |
+| `MEMORY_WORKER` | on | `off` stops the background memory worker in this process (when a separate worker runs it) |
+| `MEMORY_LLM_EXTRACTION` | on | `off` stops cloud models from distilling long-term memories after each turn |
 
 ### Use Claude or ChatGPT instead of the local model
 
@@ -110,7 +119,8 @@ Output is **grammar-constrained** (JSON schema → GBNF), so the model can only 
 | `backend/scripts/remocn-manifest.ts`, `backend/scripts/build-remocn.mjs` | Classify remocn components into slots (title text effects, shader backgrounds, animated-icon decor, full-frame `showcase` scenes) and bundle them into `runtime-dist/remocn/`. |
 | `backend/runtime/onda/` | **Onda** components (installed as source with `npx ondajs add`), the add-on that draws them inside slides with Remotion's `<Thumbnail>` (`addon.tsx`), bundled separately → `runtime-dist/pm-onda.js`. `runtime/cards.ts` maps a slide's words to card and chart props; `runtime/engines/onda.ts` lays Onda text reveals over the slide's text. |
 | `backend/lib/voice/`, `agents/narration.ts` | **Voiceover**: the voice list and settings (`voices.ts`), the local text-to-speech (`tts.ts`: Kokoro through kokoro-js, sentence by sentence, encoded to MP3) and the narration writer (`agents/narration.ts`, one small model call per slide). |
-| `db/migrations/001_init.sql` | `projects`, `slides` (brief, spec, revision history), `messages`, `assets`. |
+| `db/migrations/001_init.sql` | `projects`, `slides` (brief, spec, revision history), `messages`, `assets`, `app_settings` (PostgreSQL). |
+| `db/migrations/002_agent_memory.sql`, `agents/memory/` | **Agent memory**: short-term window + rolling summary, long-term memories (pgvector), approve/reject signals, audit log and the job outbox — see `agents/memory/README.md`. |
 
 ### API
 
@@ -130,6 +140,8 @@ Output is **grammar-constrained** (JSON schema → GBNF), so the model can only 
 | POST | `/api/projects/:id/voice` | `{index?, rewrite?}` SSE: write (when missing, or `rewrite`) and record the voiceover of one slide, or every designed slide |
 | GET | `/api/projects/:id/preview?scope=slide&index=` / `scope=all` | player HTML |
 | GET | `/api/projects/:id/export[?draft=1]` | download standalone `.html` |
+| GET | `/api/projects/:id/memory` | what the agent remembers: memories, approve/reject signals, rolling summary |
+| DELETE | `/api/projects/:id/memory/:memoryId` | forget one memory |
 
 ### remocn components
 

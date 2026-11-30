@@ -14,7 +14,7 @@ type Ctx = { params: Promise<{ id: string; index: string }> };
 export async function POST(req: Request, { params }: Ctx) {
   const { id, index: idxStr } = await params;
   const index = Number(idxStr);
-  const project = getProject(id);
+  const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   if (!Number.isInteger(index) || !project.slides[index]) return apiError(404, "not_found", "Slide not found");
   if (project.stage !== "designing" && project.stage !== "complete") return apiError(409, "invalid_stage", "Approve the outline first");
@@ -27,7 +27,7 @@ export async function POST(req: Request, { params }: Ctx) {
     const started = Date.now();
     const beat = setInterval(() => send("progress", { tokens: 0, elapsed: Math.round((Date.now() - started) / 1000) }), 2000);
     try {
-      if (feedback) addMessage(id, "user", "text", feedback, { index });
+      if (feedback) await addMessage(id, "user", "text", feedback, { index });
       await designSlide(id, index, feedback, {
         status: (phase, text) => {
           setActivity({ projectId: id, phase, label: text });
@@ -35,7 +35,7 @@ export async function POST(req: Request, { params }: Ctx) {
         },
         progress: (tokens) => send("progress", { tokens }),
       });
-      send("done", getProject(id));
+      send("done", await getProject(id));
     } finally {
       clearInterval(beat);
       setActivity(null);

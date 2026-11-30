@@ -4,7 +4,13 @@ import { Agent, Message, SlidingWindowConversationManager, SequentialToolExecuto
 import { DYNAMIC_MARKER, LocalGrammarModel } from "./model";
 import { composeReply, DirectorGuard, DirectorHarness, directTurn, isInfoQuestion, newTurn, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
 import { ActionError, applyComponent, approveOutline, approveSlide, changeTheme, designSlide, editText, placeMedia, planOutline, splitSlide, type Reporter } from "@agents/actions";
-import { addMessage, getAgentMemory, getProject, saveAgentMemory } from "@backend/lib/data/projects";
+import { addMessage, getProject } from "@backend/lib/data/projects";
+import { nanoid } from "nanoid";
+import { commitWindow, getWindow } from "@backend/lib/data/memory";
+import { loadMemoryContext, type MemoryContext } from "@agents/memory/context";
+import { applyExplicitMemory } from "@agents/memory/explicit";
+import { kickMemoryWorker } from "@agents/memory/worker";
+import type { TurnRecord } from "@agents/memory/consolidate";
 import { LlmUnavailableError, type LlmPhase } from "@agents/llm";
 import { ALL_COMPONENTS, COMPONENTS, getComponent } from "@backend/runtime/registry";
 import { SLOT_CATEGORY, type Slot } from "@backend/runtime/types";
@@ -22,8 +28,11 @@ import { hasStartOptions, startOptionsLabel } from "@backend/lib/start-options";
  *   a plugin for status/results/trace, and a turn limit — see harness.ts.
  * - Human in the loop: every design-changing tool ends the turn and leaves the slide "in review" for the user to
  *   approve or redesign; the agent never approves on its own.
- * - Memory: a small sliding window of recent messages (persisted per project) + a compact, always-fresh project state
- *   block in the system prompt, instead of replaying long history — keeps prompts short for the 3B model.
+ * - Memory (agents/memory, design in agents/memory/README.md): a short-term window of recent messages + a rolling
+ *   summary of older ones, recalled long-term memories (explicit rules, extracted preferences, approve/reject signals)
+ *   and a compact, always-fresh project state block. Sizes come from the model's MemoryProfile (local 3B vs cloud).
+ *   The window is saved with an optimistic version check, together with a background job that updates the summary
+ *   and long-term memory (transactional outbox, see agents/memory/worker.ts).
  */
 
 export interface AgentEvents {
@@ -31,7 +40,6 @@ export interface AgentEvents {
   tool: (name: string, args: unknown) => void;
 }
 
-const MEMORY_WINDOW = 10; // messages kept between turns (≈ 4-5 exchanges incl. tool results)
 const MAX_MODEL_CALLS = 3; // per user message: first choice + up to 2 corrections after tool errors or guard denials
 
 const AFFIRMATIVE = /^(y|yes|yep|ok|okay|approve|approved|looks good|look good|lgtm|great|perfect|next|good|nice|love it|ship it|👍|✅)\b[\s!.]*$/i;
@@ -118,7 +126,7 @@ export function stateBlock(p: Project, inView: number): string {
 const slideNo = z.number().int().describe("slide number, starting at 1");
 
 function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnState) {
-  const fresh = () => getProject(projectId)!;
+  const fresh = async () => (await getProject(projectId))!;
   const idx = (n: number) => Math.max(0, Math.round(n) - 1);
   /** design tools hand control back to the user (human-in-the-loop) */
   const handBack = (ctx: ToolContext | undefined, what: string) => {
@@ -137,7 +145,7 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
   };
 
   const continueAfterApproval = async () => {
-    const p = fresh();
+    const p = await fresh();
     const next = p.slides.find((s) => s.status !== "approved");
     if (next && !next.spec) return designSlide(projectId, next.index, undefined, r);
     return { done: !next };
@@ -162,16 +170,16 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
       callback: async (i, ctx) => {
         // DirectorGuard only lets this run when the user's message approves something that is waiting
         const res = await guard("approve_step", i, async () => {
-          const p = fresh();
+          const p = await fresh();
           if (p.stage === "outline_review") {
-            approveOutline(projectId);
-            addMessage(projectId, "user", "text", "Outline approved ✓");
+            await approveOutline(projectId);
+            await addMessage(projectId, "user", "text", "Outline approved ✓");
             return { approved: "outline", ...(await designSlide(projectId, 0, undefined, r)) };
           }
           const inReview = p.slides.find((s) => s.status === "review");
           if (!inReview) throw new ActionError("Nothing is waiting for approval.");
-          addMessage(projectId, "user", "text", `Slide ${inReview.index + 1} approved ✓`, { index: inReview.index });
-          approveSlide(projectId, inReview.index);
+          await addMessage(projectId, "user", "text", `Slide ${inReview.index + 1} approved ✓`, { index: inReview.index });
+          await approveSlide(projectId, inReview.index);
           return { approved: `slide ${inReview.index + 1}`, ...(await continueAfterApproval()) };
         });
         if (res.ok) handBack(ctx, "the next step");
@@ -184,7 +192,7 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
       inputSchema: z.object({ slide: slideNo, feedback: z.string() }),
       callback: async (i, ctx) => {
         const res = await guard("design_slide", i, async () => {
-          if (fresh().stage === "outline_review") approveOutline(projectId); // designing implies the outline is accepted
+          if ((await fresh()).stage === "outline_review") await approveOutline(projectId); // designing implies the outline is accepted
           return designSlide(projectId, idx(i.slide), i.feedback || undefined, r);
         });
         if (res.ok) handBack(ctx, `slide ${i.slide}`);
@@ -228,8 +236,8 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
       inputSchema: z.object({ slide: slideNo, media: z.string(), feedback: z.string() }),
       callback: async (i, ctx) => {
         const res = await guard("place_media", i, async () => {
-          if (fresh().stage === "outline_review") approveOutline(projectId);
-          return placeMedia(projectId, idx(i.slide), [resolveMedia(fresh(), i.media)], i.feedback || undefined, r);
+          if ((await fresh()).stage === "outline_review") await approveOutline(projectId);
+          return placeMedia(projectId, idx(i.slide), [resolveMedia(await fresh(), i.media)], i.feedback || undefined, r);
         });
         if (res.ok) handBack(ctx, `slide ${i.slide}`);
         return res;
@@ -260,10 +268,10 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
       description:
         "Answer the user's question about this project, its slides or the Prompt Motion app in one or two sentences. For any out-of-scope question (general knowledge, trivia, anything not about this video) do not answer it: reply with the fixed decline from the instructions.",
       inputSchema: z.object({ answer: z.string() }),
-      callback: (i, ctx) => {
+      callback: async (i, ctx) => {
         ev.tool("answer_question", {});
         r.status("answering", "Answering your question…");
-        addMessage(projectId, "assistant", "text", i.answer.trim() || "I'm not sure — could you rephrase?", { suggestions: turnSuggestions(turn) });
+        await addMessage(projectId, "assistant", "text", i.answer.trim() || "I'm not sure — could you rephrase?", { suggestions: await turnSuggestions(turn) });
         turn.answered = true;
         ctx?.agent.cancel({ afterCurrentTools: true });
         return { ok: true };
@@ -273,10 +281,10 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
       name: "ask_user",
       description: "Ask the user one short clarifying question when the request is unclear, with 2-3 short answer options they can click.",
       inputSchema: z.object({ question: z.string(), options: z.array(z.string()).max(3) }),
-      callback: (i, ctx) => {
+      callback: async (i, ctx) => {
         ev.tool("ask_user", {});
-        addMessage(projectId, "assistant", "question", i.question.trim() || "Could you tell me a bit more about what you'd like to change?", {
-          suggestions: turnSuggestions(turn, i.options ?? []),
+        await addMessage(projectId, "assistant", "question", i.question.trim() || "Could you tell me a bit more about what you'd like to change?", {
+          suggestions: await turnSuggestions(turn, i.options ?? []),
         });
         turn.answered = true;
         handBack(ctx, "your answer");
@@ -331,8 +339,8 @@ const slideFromMessage = (m: string) => {
 };
 
 /** Keep the memory window self-contained: it must start with a plain user message (no orphan tool results). */
-function trimMemory(messages: MessageData[]): MessageData[] {
-  let out = messages.slice(-MEMORY_WINDOW);
+function trimMemory(messages: MessageData[], window: number): MessageData[] {
+  let out = messages.slice(-window);
   while (out.length && (out[0].role !== "user" || out[0].content.some((c) => "toolResult" in c))) out = out.slice(1);
   return out;
 }
@@ -350,16 +358,16 @@ async function fallbackTurn(project: Project, message: string, inView: number, r
   const affirmative = AFFIRMATIVE.test(message.trim());
   if (project.stage === "outline" || project.stage === "outline_review") {
     if (affirmative && project.stage === "outline_review") {
-      approveOutline(project.id);
+      await approveOutline(project.id);
       return designSlide(project.id, 0, undefined, r);
     }
     if (project.mode === "prompt") return planOutline(project.id, project.stage === "outline" ? undefined : message, r);
-    approveOutline(project.id);
+    await approveOutline(project.id);
     return designSlide(project.id, 0, undefined, r);
   }
   const slide = project.slides[inView];
   if (affirmative && slide?.status === "review") {
-    const res = approveSlide(project.id, inView);
+    const res = await approveSlide(project.id, inView);
     if (res.next != null && res.needsDesign) return designSlide(project.id, res.next, undefined, r);
     return res;
   }
@@ -374,13 +382,36 @@ export async function runAgentTurn(
   ev: AgentEvents,
   /** `asset:` refs the user attached to this message (images / video clips) */
   attached: string[] = [],
+  /** id of the user's chat message (memories record where they came from) */
+  messageId: number | null = null,
 ): Promise<{ via: "agent" | "fallback"; tools: string[] }> {
-  const project = getProject(projectId);
+  const project = await getProject(projectId);
   if (!project) throw new ActionError("Project not found");
   const view = Math.min(Math.max(0, inView), Math.max(0, project.slides.length - 1));
   const r: Reporter = { status: ev.status };
   const used: string[] = [];
   const events: AgentEvents = { status: ev.status, tool: (name, args) => (used.push(name), ev.tool(name, args)) };
+  // memory owner: project-scoped until user accounts exist (then add userId here)
+  const owner = { projectId, userId: null };
+  const turnId = nanoid(16);
+
+  // Explicit memory ("remember …", "forget …", "never use …") is applied first, so a rule already shapes this turn.
+  // A message that is nothing but a memory instruction is answered directly.
+  const explicit = await applyExplicitMemory(owner, message, turnId, messageId).catch((e) => {
+    console.warn("[memory] explicit memory failed:", (e as Error).message);
+    return null;
+  });
+  if (explicit?.only) {
+    events.tool(explicit.op, {});
+    const content =
+      explicit.op === "remember"
+        ? `Got it — I'll remember that for this video: “${explicit.content}”.`
+        : explicit.deleted.length
+          ? `Done — I've forgotten ${explicit.deleted.map((d) => `“${d}”`).join(", ")}.`
+          : "I couldn't find anything like that in what I remember about this video.";
+    await addMessage(projectId, "assistant", "text", content, { memory: explicit.op });
+    return { via: "agent", tools: used };
+  }
 
   // Attachments are acted on directly (no tool choice for the small model to get wrong): before the outline is
   // approved they shape the outline (every file gets a slide); afterwards they go on the slide named or in view.
@@ -401,7 +432,7 @@ export async function runAgentTurn(
   ) {
     events.tool("design_slide", { slide: at + 1, feedback: message });
     await designSlide(projectId, at, message, r);
-    postReply(directTurn(projectId, message, "design_slide", { slide: at + 1 }));
+    await postReply(directTurn(projectId, message, "design_slide", { slide: at + 1 }));
     return { via: "agent", tools: used };
   }
 
@@ -409,18 +440,19 @@ export async function runAgentTurn(
     if (project.mode === "prompt" && (project.stage === "outline" || project.stage === "outline_review")) {
       events.tool("plan_outline", { media: attached.length });
       await planOutline(projectId, project.stage === "outline" ? undefined : message, r);
-      postReply(directTurn(projectId, message, "plan_outline", {}));
+      await postReply(directTurn(projectId, message, "plan_outline", {}));
       return { via: "agent", tools: used };
     }
-    if (project.stage === "outline_review") approveOutline(projectId);
+    if (project.stage === "outline_review") await approveOutline(projectId);
     const at = Math.min(slideFromMessage(message) ?? view, project.slides.length - 1);
     events.tool("place_media", { slide: at + 1, media: attached.length });
     const res = await placeMedia(projectId, at, attached, message, r);
-    postReply(directTurn(projectId, message, "place_media", { slide: at + 1 }, res));
+    await postReply(directTurn(projectId, message, "place_media", { slide: at + 1 }, res));
     return { via: "agent", tools: used };
   }
 
-  const memory = getAgentMemory(projectId) as MessageData[];
+  // read path: short-term window + summary + recalled long-term memories, within the model's budgets
+  const ctx = await loadMemoryContext(owner, message);
   const turn = newTurn(projectId, message);
   // tool gating: only the tools that fit the project's stage (information questions can only be answered)
   const tools = toolsFor(project, message, buildTools(projectId, events, r, turn));
@@ -430,40 +462,80 @@ export async function runAgentTurn(
     plugins: [new DirectorHarness(turn, ev.status)],
     interventions: [new DirectorGuard(turn)],
     // kept short and separate from the design guide: a 3B model picks tools much more accurately with a focused prompt
-    systemPrompt: `${STATIC_PROMPT}${DYNAMIC_MARKER}${stateBlock(project, view)}`,
-    messages: memory.map((m) => Message.fromJSON(m)),
-    conversationManager: new SlidingWindowConversationManager({ windowSize: MEMORY_WINDOW, shouldTruncateResults: true }),
+    systemPrompt: `${STATIC_PROMPT}${DYNAMIC_MARKER}${stateBlock(project, view)}${ctx.block ? `\n\n${ctx.block}` : ""}`,
+    messages: ctx.messages.map((m) => Message.fromJSON(m)),
+    // the window is trimmed to the profile's size when the turn is saved (commitTurn): nothing is dropped mid-turn
+    conversationManager: new SlidingWindowConversationManager({ windowSize: ctx.profile.window * 2 + 20, shouldTruncateResults: true }),
     toolExecutor: new SequentialToolExecutor(), // order matters: e.g. change_theme before design_slide
     printer: false,
   });
 
+  let viaFallback = false;
   try {
     // status updates, tool results and the trace come from DirectorHarness hooks; the turn limit stops correction loops
     for await (const e of agent.stream(message, { limits: { turns: MAX_MODEL_CALLS } })) void e;
   } catch (e) {
-    if (isUnavailable(e)) {
-      ev.status("thinking", "Local model offline — using the rule-based director…");
-      await fallbackTurn(project, message, view, r);
-      return { via: "fallback", tools: ["fallback"] };
-    }
-    throw e;
+    if (!isUnavailable(e)) throw e;
+    ev.status("thinking", "Local model offline — using the rule-based director…");
+    await fallbackTurn(project, message, view, r);
+    viaFallback = true;
   } finally {
-    saveAgentMemory(projectId, trimMemory(agent.messages.map((m) => m.toJSON())));
+    // write path: save the window and enqueue the memory job in one transaction
+    await commitTurn(ctx, projectId, agent.messages.map((m) => m.toJSON()), {
+      turnId,
+      message,
+      messageId,
+      tools: turn.calls.map((c) => ({ name: c.name, input: c.input, ok: c.ok })),
+      reply: turn.reply,
+    });
   }
+  if (viaFallback) return { via: "fallback", tools: ["fallback"] };
 
-  if (!postReply(turn) && !used.length) {
+  const memoryMeta = ctx.usedIds.length ? { memories: ctx.usedIds } : {};
+  if (!(await postReply(turn, memoryMeta)) && !used.length) {
     // the model produced no usable action: ask instead of guessing
-    addMessage(projectId, "assistant", "question", "I'm not sure what to change — could you say which slide and what you'd like (e.g. “make slide 2 calmer”)?", {
-      suggestions: turnSuggestions(turn),
+    await addMessage(projectId, "assistant", "question", "I'm not sure what to change — could you say which slide and what you'd like (e.g. “make slide 2 calmer”)?", {
+      suggestions: await turnSuggestions(turn),
     });
   }
   return { via: "agent", tools: used };
 }
 
+/**
+ * Save this turn's messages into the short-term window (trimmed to the profile's size) and enqueue its memory job —
+ * in one transaction, with an optimistic version check. When another turn saved first, this turn's messages are
+ * added on top of the newer window instead of overwriting it. Never throws: memory must not fail a turn.
+ */
+async function commitTurn(ctx: MemoryContext, projectId: string, all: MessageData[], record: Omit<TurnRecord, "dropped">) {
+  const added = all.slice(Math.min(ctx.messages.length, all.length));
+  if (!added.length) return;
+  try {
+    let base = ctx.messages;
+    let version = ctx.version;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const combined = [...base, ...added];
+      const kept = trimMemory(combined, ctx.profile.window);
+      const dropped = combined.slice(0, combined.length - kept.length);
+      // nothing to summarise and no extraction (local model): no job needed
+      const job = dropped.length || ctx.profile.llmExtraction ? { turnId: record.turnId, payload: { ...record, dropped } } : null;
+      if (await commitWindow(projectId, version, kept, job)) {
+        if (job) kickMemoryWorker();
+        return;
+      }
+      const latest = await getWindow(projectId);
+      base = latest.messages as MessageData[];
+      version = latest.version;
+    }
+    console.warn(`[memory] ${projectId}: window not saved after 3 conflicting attempts`);
+  } catch (e) {
+    console.warn("[memory] could not save the turn:", (e as Error).message);
+  }
+}
+
 /** Post the agent's conversational reply (what it did, why, and one-click next steps). Returns whether one was posted. */
-function postReply(turn: TurnState): boolean {
-  const reply = composeReply(turn);
+async function postReply(turn: TurnState, extraMeta: Record<string, unknown> = {}): Promise<boolean> {
+  const reply = await composeReply(turn);
   if (!reply) return false;
-  addMessage(turn.projectId, "assistant", "text", reply.content, reply.meta);
+  await addMessage(turn.projectId, "assistant", "text", reply.content, { ...reply.meta, ...extraMeta });
   return true;
 }

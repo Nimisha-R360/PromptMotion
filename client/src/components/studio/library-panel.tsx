@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, ListFilter, Search, Wand2, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -168,7 +168,7 @@ export function LibraryPanel({ registry, theme, currentSpec, currentIndex, onApp
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <div className="flex flex-col gap-4 p-3">
+          <div className="@container flex flex-col gap-4 p-3">
             {!registry && Array.from({ length: 6 }).map((_, i) => <div key={i} className="pm-shimmer h-14 rounded-lg border bg-card/50" />)}
 
             {/* the category list: the starting point */}
@@ -197,24 +197,33 @@ export function LibraryPanel({ registry, theme, currentSpec, currentIndex, onApp
                 return (
                   <section key={c} aria-label={CATEGORY_LABEL[c]} className="flex flex-col gap-1.5">
                     {!category && <h3 className="px-1 text-[11px] font-medium text-muted-foreground">{CATEGORY_LABEL[c]}</h3>}
-                    <ul className="flex flex-col gap-1.5">
+                    <ul className="grid grid-cols-1 gap-2 @[300px]:grid-cols-2">
                       {list.map((comp) => (
                         <li key={comp.id}>
                           <button
                             onClick={() => setSelected(comp)}
-                            className="flex w-full items-start gap-2.5 rounded-lg border bg-card/60 px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-card focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                            aria-label={`Preview ${comp.name}`}
+                            className="group flex w-full flex-col overflow-hidden rounded-lg border bg-card/60 text-left transition-colors hover:border-primary/40 hover:bg-card focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                           >
-                            <FrameworkDot fw={comp.framework} className="mt-1.5" />
-                            <span className="min-w-0 flex-1">
-                              <span className="flex items-center gap-2">
-                                <span className="truncate text-sm font-medium">{comp.name}</span>
-                                {inUse.has(comp.id) && (
-                                  <Badge variant="secondary" className="ml-auto h-4 shrink-0 px-1.5 text-[10px]">
-                                    On slide
-                                  </Badge>
-                                )}
+                            <span className="relative block aspect-video w-full overflow-hidden bg-black">
+                              <LivePreview id={comp.id} name={comp.name} theme={theme} />
+                              <span className="absolute inset-0 flex items-center justify-center bg-black/40 text-[11px] font-medium text-white opacity-0 transition-opacity group-hover:opacity-100">Preview</span>
+                              {inUse.has(comp.id) && (
+                                <Badge variant="secondary" className="absolute top-1 right-1 h-4 px-1.5 text-[10px]">
+                                  On slide
+                                </Badge>
+                              )}
+                            </span>
+                            <span className="flex min-w-0 flex-col gap-0.5 p-2">
+                              <span className="flex items-center gap-1.5">
+                                <FrameworkDot fw={comp.framework} />
+                                <span className="truncate text-xs font-medium" title={comp.name}>
+                                  {comp.name}
+                                </span>
                               </span>
-                              <span className="line-clamp-1 text-xs text-muted-foreground">{comp.description}</span>
+                              <span className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground" title={comp.description}>
+                                {comp.description}
+                              </span>
                             </span>
                           </button>
                         </li>
@@ -229,6 +238,37 @@ export function LibraryPanel({ registry, theme, currentSpec, currentIndex, onApp
 
       <ComponentDialog comp={selected} theme={theme} onClose={() => setSelected(null)} currentSpec={currentSpec} currentIndex={currentIndex} onApply={onApply} onApplyCard={onApplyCard} />
     </div>
+  );
+}
+
+/** A small live preview of one component (the same page the dialog plays), loaded only once its card scrolls into view. */
+function LivePreview({ id, name, theme }: { id: string; name: string; theme: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || visible) return;
+    const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && setVisible(true), { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [visible]);
+  return (
+    <span ref={ref} className="absolute inset-0 block">
+      {visible ? (
+        <iframe
+          key={id + theme}
+          title={`${name} preview`}
+          src={`/api/registry/${encodeURIComponent(id)}/preview?theme=${theme}`}
+          className="pointer-events-none h-full w-full border-0"
+          sandbox="allow-scripts"
+          loading="lazy"
+          tabIndex={-1}
+          aria-hidden
+        />
+      ) : (
+        <span className="pm-shimmer block h-full w-full" />
+      )}
+    </span>
   );
 }
 

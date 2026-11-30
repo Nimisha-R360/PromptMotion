@@ -1,5 +1,5 @@
 import "server-only";
-import { activeCloud, cloudChat, describeProviderError, isProviderUnavailable, PROVIDER_NAME, recordCloudResult, verifyCloud, type LlmProvider } from "@agents/llm-providers";
+import { activeCloud, AUX_MODELS, cloudChat, describeProviderError, isProviderUnavailable, PROVIDER_NAME, recordCloudResult, verifyCloud, type LlmProvider } from "@agents/llm-providers";
 
 /**
  * Client for the local llama.cpp model (OpenAI-compatible API: llama-cpp-python server or native llama-server).
@@ -53,7 +53,7 @@ declare global {
 const state: LlmState = (globalThis.__pmLlm4 ??= { activity: null, lastSystem: null, warming: null, online: false, inflight: 0 });
 
 /** Warm when the last evaluated prompt starts with this one (the agent prompt begins with the design guide). */
-export const isWarm = (system: string) => !!activeCloud() || !!state.lastSystem?.startsWith(system); // cloud models have nothing to warm up
+export const isWarm = async (system: string) => !!(await activeCloud()) || !!state.lastSystem?.startsWith(system); // cloud models have nothing to warm up
 export function setActivity(a: Omit<LlmActivity, "startedAt"> | null) {
   state.activity = a ? { ...a, startedAt: state.activity?.projectId === a.projectId ? state.activity.startedAt : Date.now() } : null;
 }
@@ -61,7 +61,7 @@ export function setActivity(a: Omit<LlmActivity, "startedAt"> | null) {
 export async function llmStatus(
   system: string,
 ): Promise<{ online: boolean; model: string | null; url: string; warm: boolean; activity: LlmActivity | null; provider: LlmProvider; error?: string | null }> {
-  const cloud = activeCloud();
+  const cloud = await activeCloud();
   if (cloud) {
     const check = cloud.apiKey ? await verifyCloud({ ...cloud, apiKey: cloud.apiKey }) : { ok: false, error: `No ${PROVIDER_NAME[cloud.provider]} API key is set.` };
     return {
@@ -80,10 +80,10 @@ export async function llmStatus(
     const j = (await res.json()) as { data?: { id: string }[] };
     if (!state.online) state.lastSystem = null; // (re)started server → empty cache
     state.online = true;
-    return { online: true, model: j.data?.[0]?.id ?? LLM_MODEL, url: LLM_BASE_URL, warm: isWarm(system), activity: state.activity, provider: "local" };
+    return { online: true, model: j.data?.[0]?.id ?? LLM_MODEL, url: LLM_BASE_URL, warm: await isWarm(system), activity: state.activity, provider: "local" };
   } catch {
     // While a request is running the server may be too busy to answer the probe: that's busy, not offline.
-    if (state.inflight > 0 && state.online) return { online: true, model: LLM_MODEL, url: LLM_BASE_URL, warm: isWarm(system), activity: state.activity, provider: "local" };
+    if (state.inflight > 0 && state.online) return { online: true, model: LLM_MODEL, url: LLM_BASE_URL, warm: await isWarm(system), activity: state.activity, provider: "local" };
     state.online = false;
     state.lastSystem = null;
     return { online: false, model: null, url: LLM_BASE_URL, warm: false, activity: state.activity, provider: "local" };
@@ -94,8 +94,8 @@ export async function llmStatus(
  * Pre-evaluate the static designer system prompt so the first real request only pays for its own tokens.
  * llama.cpp reuses the longest matching prefix of the last evaluated prompt, so later designer calls hit the cache.
  */
-export function warmUp(system: string): Promise<void> {
-  if (isWarm(system) || state.warming || state.activity) return state.warming ?? Promise.resolve();
+export async function warmUp(system: string): Promise<void> {
+  if ((await isWarm(system)) || state.warming || state.activity) return state.warming ?? Promise.resolve();
   state.inflight++;
   state.warming = fetch(`${LLM_BASE_URL}/chat/completions`, {
     method: "POST",
@@ -124,6 +124,8 @@ export interface ChatJsonOptions {
   temperature?: number;
   onProgress?: (tokens: number, partial: string) => void;
   signal?: AbortSignal;
+  /** background work (memory): use the provider's cheaper model (AUX_MODELS) instead of the selected one */
+  aux?: boolean;
 }
 
 /**
@@ -132,7 +134,8 @@ export interface ChatJsonOptions {
  * Progress to the browser is reported by the route via heartbeats instead.
  */
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
-  const cloud = activeCloud();
+  const active = await activeCloud();
+  const cloud = active && opts.aux ? { ...active, model: AUX_MODELS[active.provider] } : active;
   if (cloud) return cloudChatJson<T>(cloud, opts);
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS);
   let res: Response;
@@ -183,7 +186,7 @@ export function parseJsonLoose<T>(text: string): T {
 }
 
 /** Same contract as chatJson, on Claude / ChatGPT (selected in the model settings). */
-async function cloudChatJson<T>(cloud: NonNullable<ReturnType<typeof activeCloud>>, opts: ChatJsonOptions): Promise<T> {
+async function cloudChatJson<T>(cloud: NonNullable<Awaited<ReturnType<typeof activeCloud>>>, opts: ChatJsonOptions): Promise<T> {
   const name = PROVIDER_NAME[cloud.provider];
   if (!cloud.apiKey) throw new LlmUnavailableError(`${name} is selected but no API key is set.`);
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS);

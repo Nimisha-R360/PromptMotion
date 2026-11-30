@@ -6,8 +6,8 @@ import { StartOptionsSchema, hasStartOptions } from "@/lib/start-options";
 
 export const runtime = "nodejs";
 
-export function GET() {
-  return NextResponse.json({ data: listProjects() });
+export async function GET() {
+  return NextResponse.json({ data: await listProjects() });
 }
 
 const CreateBody = z.object({
@@ -23,7 +23,7 @@ export async function POST(req: Request) {
   const { prompt } = parsed.data;
   const options = parsed.data.options ?? {};
   const title = prompt.split(/[.\n!?]/)[0].slice(0, 70) || "Untitled video";
-  const id = createProject({ title, mode: "prompt", prompt, stage: "outline", options, ...(options.mood ? { mood: options.mood } : {}) });
-  addMessage(id, "user", "text", prompt, hasStartOptions(options) ? { options } : undefined);
-  return NextResponse.json(getProject(id), { status: 201 });
+  const id = await createProject({ title, mode: "prompt", prompt, stage: "outline", options, ...(options.mood ? { mood: options.mood } : {}) });
+  await addMessage(id, "user", "text", prompt, hasStartOptions(options) ? { options } : undefined);
+  return NextResponse.json(await getProject(id), { status: 201 });
 }

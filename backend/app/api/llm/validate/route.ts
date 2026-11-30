@@ -18,7 +18,7 @@ const Body = z.object({
 export async function POST(req: Request) {
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
-  const cloud = resolveCloud(parsed.data.provider, parsed.data);
+  const cloud = await resolveCloud(parsed.data.provider, parsed.data);
   const check = await validateCloud(cloud);
   return NextResponse.json({ ...check, model: cloud.model });
 }

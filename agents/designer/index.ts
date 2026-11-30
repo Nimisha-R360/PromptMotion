@@ -7,6 +7,11 @@ import { MOODS, type MediaAsset, type Mood, type Project, type SlideBrief } from
 import { DESIGNER_SYSTEM, GROUP_LAYOUTS, LAYOUT_GROUP, designOnlySchema, outlineSchema, slideSchema, slotsFor, type ExtraIds } from "./schema";
 import { compatibleLayouts, engineForIndex, normalizeSpec, pickAnimations } from "./normalize";
 import { MAX_SLIDES, MIN_SLIDES, startOptionsBrief, type StartOptions } from "@backend/lib/start-options";
+import type { DesignerMemory } from "@agents/memory/context";
+
+/** The user's remembered preferences and rules (agent memory), as prompt lines. */
+const memoryLines = (memory?: DesignerMemory) =>
+  memory?.notes.length ? [`\nUSER PREFERENCES (remembered from this project — follow them unless the request or feedback now says otherwise):`, ...memory.notes.map((n) => `- ${n}`)] : [];
 
 export type Progress = (info: { tokens: number; stage: string }) => void;
 
@@ -23,7 +28,7 @@ const ENGINE_NAME: Record<Framework, string> = { gsap: "GSAP", anime: "anime.js"
 
 // ───────────────────────── outline (prompt mode) ─────────────────────────
 
-export async function generateOutline(project: Project, feedback: string | undefined, onProgress?: Progress): Promise<OutlineResult> {
+export async function generateOutline(project: Project, feedback: string | undefined, onProgress?: Progress, memory?: DesignerMemory): Promise<OutlineResult> {
   const prev = project.slides.map((s, i) => `${i + 1}. [${s.brief.layout}] ${s.brief.title} — ${s.brief.goal ?? ""}`).join("\n");
   const opts = project.options ?? {};
   // slide count: asked for in the feedback ("make it 3 slides") > picked on the start screen > written in the prompt
@@ -44,6 +49,7 @@ export async function generateOutline(project: Project, feedback: string | undef
     `"goal" = what the slide must communicate, including the concrete facts/numbers from the request.`,
     `Pick a visual theme id${opts.mood ? "" : " and a mood"} that suit the topic. Theme ids are only visual styles: never mention them in titles or goals.`,
     `Theme ids: ${themeIds.join(", ")}.`,
+    ...memoryLines(memory),
   ];
   const media = project.media ?? [];
   if (media.length)
@@ -179,7 +185,7 @@ export function themeFromFeedback(feedback: string | undefined): string | undefi
   return THEMES.find((t) => f.includes(t.id) || f.includes(t.name.toLowerCase()))?.id;
 }
 
-const KEEP_RE = /\b(keep|same|retain)\b.*\b(animation|motion|effect|transition|background)/i;
+export const KEEP_RE = /\b(keep|same|retain)\b.*\b(animation|motion|effect|transition|background)/i;
 
 export interface SlideResult {
   spec: SlideSpec;
@@ -195,7 +201,7 @@ const CONTENT_EDIT_RE =
 const REMOVE_RE = /\b(remove|delete|drop|without)\b/i;
 export const isContentEdit = (feedback: string | undefined) => !!feedback && CONTENT_EDIT_RE.test(feedback);
 
-export async function generateSlide(project: Project, index: number, feedback: string | undefined, onProgress?: Progress): Promise<SlideResult> {
+export async function generateSlide(project: Project, index: number, feedback: string | undefined, onProgress?: Progress, memory?: DesignerMemory): Promise<SlideResult> {
   const slide = project.slides[index];
   const brief = { ...slide.brief };
   const total = project.slides.length;
@@ -230,6 +236,8 @@ export async function generateSlide(project: Project, index: number, feedback: s
   if (prevSpec && feedback && !KEEP_RE.test(feedback)) {
     for (const s of slotsFor(prevSpec.layout)) if (prevSpec.animations[s]) hardAvoid.add(prevSpec.animations[s]!);
   }
+  // effects the user keeps rejecting in this project (agent memory) are kept out like a rejected design's picks
+  for (const id of memory?.avoid ?? []) hardAvoid.add(id);
   const avoid = new Set<string>(hardAvoid);
   if (neighbour) avoid.add(neighbour.animations.title).add(neighbour.animations.transition);
 
@@ -309,6 +317,7 @@ export async function generateSlide(project: Project, index: number, feedback: s
   const avoidStyles = [neighbour?.style, prevSpec && feedback ? prevSpec.style : undefined].filter(Boolean);
   if (avoidStyles.length) ask.push(`Use a different "style" than: ${avoidStyles.join(", ")}.`);
   if (avoid.size) ask.push(`Do NOT use these components: ${[...avoid].join(", ")}.`);
+  ask.push(...memoryLines(memory));
   if (prevSpec && feedback && !editText) {
     const prevContent = brief.locked
       ? {}

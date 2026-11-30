@@ -10,14 +10,31 @@ export class ApiError extends Error {
   }
 }
 
+/** Shown instead of the browser's bare "Failed to fetch" when the backend can't be reached. */
+const OFFLINE_MESSAGE = "Can't reach the Prompt Motion server. Make sure the backend is running (npm run dev), then try again.";
+const offline = () => new ApiError(0, "offline", OFFLINE_MESSAGE);
+const isAbort = (e: unknown) => (e as Error)?.name === "AbortError";
+
+/** fetch that turns a refused / dropped connection into a readable ApiError (aborts pass through untouched). */
+async function request(input: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch (e) {
+    if (isAbort(e)) throw e;
+    throw offline();
+  }
+}
+
 async function json<T>(res: Response): Promise<T> {
   if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
   const body = (await res.json().catch(() => null)) as { error?: { code: string; message: string } } | null;
+  // the Vite dev proxy answers an empty 502 when the backend isn't running
+  if (res.status === 502 && !body) throw offline();
   throw new ApiError(res.status, body?.error?.code ?? "error", body?.error?.message ?? `Request failed (${res.status})`);
 }
 
 const post = (url: string, body?: unknown) =>
-  fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  request(url, { method: "POST", headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
 
 export type LlmPhase =
   | "warming"
@@ -70,36 +87,54 @@ export interface Registry {
 }
 
 export const api = {
-  registry: () => fetch("/api/registry").then(json<Registry>),
-  llm: () => fetch("/api/llm", { cache: "no-store" }).then(json<LlmStatus>),
-  llmSettings: () => fetch("/api/llm/settings", { cache: "no-store" }).then(json<LlmSettings>),
+  registry: () => request("/api/registry").then(json<Registry>),
+  llm: () => request("/api/llm", { cache: "no-store" }).then(json<LlmStatus>),
+  llmSettings: () => request("/api/llm/settings", { cache: "no-store" }).then(json<LlmSettings>),
   saveLlmSettings: (body: LlmSettingsPatch) =>
-    fetch("/api/llm/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<LlmSettings>),
+    request("/api/llm/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<LlmSettings>),
   validateLlmKey: (body: { provider: Exclude<LlmProvider, "local">; apiKey?: string; model?: string }) =>
     post("/api/llm/validate", body).then(json<{ ok: boolean; error: string | null; reachable: boolean; model: string }>),
-  projects: () => fetch("/api/projects", { cache: "no-store" }).then(json<{ data: ProjectSummary[] }>),
-  project: (id: string) => fetch(`/api/projects/${id}`, { cache: "no-store" }).then(json<Project>),
+  projects: () => request("/api/projects", { cache: "no-store" }).then(json<{ data: ProjectSummary[] }>),
+  project: (id: string) => request(`/api/projects/${id}`, { cache: "no-store" }).then(json<Project>),
   create: (prompt: string, options?: StartOptions) => post("/api/projects", { prompt, options }).then(json<Project>),
   upload: (files: File[], instructions?: string) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
     if (instructions) fd.append("instructions", instructions);
-    return fetch("/api/uploads", { method: "POST", body: fd }).then(json<Project>);
+    return request("/api/uploads", { method: "POST", body: fd }).then(json<Project>);
   },
   /** attach images / video clips to a project (the agent places them on slides) */
   attachMedia: (id: string, files: File[]) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
-    return fetch(`/api/projects/${id}/media`, { method: "POST", body: fd }).then(json<{ refs: string[]; project: Project }>);
+    return request(`/api/projects/${id}/media`, { method: "POST", body: fd }).then(json<{ refs: string[]; project: Project }>);
   },
   patch: (id: string, body: { title?: string; theme?: string; mood?: string; voiceover?: Partial<VoiceSettings> }) =>
-    fetch(`/api/projects/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
-  remove: (id: string) => fetch(`/api/projects/${id}`, { method: "DELETE" }).then(json<void>),
+    request(`/api/projects/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
+  remove: (id: string) => request(`/api/projects/${id}`, { method: "DELETE" }).then(json<void>),
   approveOutline: (id: string) => post(`/api/projects/${id}/outline/approve`).then(json<Project>),
   approveSlide: (id: string, index: number) => post(`/api/projects/${id}/slides/${index}/approve`).then(json<Project>),
   patchSlide: (id: string, index: number, body: { text?: SlideTextPatch; animations?: Record<string, string>; layout?: string; duration?: number; style?: string; card?: string | null }) =>
-    fetch(`/api/projects/${id}/slides/${index}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
+    request(`/api/projects/${id}/slides/${index}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
+  /** what the Director agent remembers about a project */
+  memory: (id: string) => request(`/api/projects/${id}/memory`, { cache: "no-store" }).then(json<ProjectMemory>),
+  forgetMemory: (id: string, memoryId: string) => request(`/api/projects/${id}/memory/${memoryId}`, { method: "DELETE" }).then(json<void>),
 };
+
+export interface MemoryItem {
+  id: string;
+  kind: "preference" | "constraint" | "decision" | "fact" | "avoid";
+  key: string;
+  content: string;
+  confidence: number;
+  source: "explicit" | "extracted" | "signal";
+  updatedAt: string;
+}
+export interface ProjectMemory {
+  memories: MemoryItem[];
+  signals: { componentId: string; approved: number; rejected: number }[];
+  summary: string;
+}
 
 /** images / video clips the chat can attach for the agent (other files are uploaded as a slide deck) */
 export const MEDIA_EXT = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".mp4", ".m4v", ".webm", ".mov"];
@@ -116,7 +151,7 @@ export interface StreamHandlers {
 
 /** POST to an SSE endpoint and resolve with the final project from the `done` event. */
 export async function streamProject(url: string, body: unknown, h: StreamHandlers, signal?: AbortSignal): Promise<Project> {
-  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}), signal });
+  const res = await request(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body ?? {}), signal });
   if (!res.ok || !res.body) await json(res);
   const reader = res.body!.getReader();
   const dec = new TextDecoder();
@@ -124,7 +159,14 @@ export async function streamProject(url: string, body: unknown, h: StreamHandler
   let result: Project | null = null;
   let error: string | null = null;
   for (;;) {
-    const { value, done } = await reader.read();
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (e) {
+      if (isAbort(e)) throw e;
+      throw offline(); // the server stopped mid-run
+    }
+    const { value, done } = chunk;
     if (done) break;
     buf += dec.decode(value, { stream: true });
     let sep: number;

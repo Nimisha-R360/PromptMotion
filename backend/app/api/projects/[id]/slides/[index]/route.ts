@@ -37,7 +37,7 @@ const Body = z.object({
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string; index: string }> }) {
   const { id, index: idxStr } = await params;
   const index = Number(idxStr);
-  const project = getProject(id);
+  const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   const slide = project.slides[index];
   if (!slide?.spec) return apiError(404, "not_found", "Slide has no design yet");
@@ -81,7 +81,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       const list = text.stats.filter((st) => st.value || st.label);
       set("stats", list.length ? list : undefined);
     }
-    updateSlideBrief(id, index, brief);
+    await updateSlideBrief(id, index, brief);
   }
   // a remocn scene ("Use it" in the library) is the whole slide: it needs the showcase layout
   const layout = parsed.data.animations?.scene && !parsed.data.layout ? "showcase" : parsed.data.layout;
@@ -92,6 +92,6 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     spec.animations = animations;
     spec.style = parsed.data.style ?? slide.spec.style;
   }
-  patchSlideSpec(id, index, spec);
-  return NextResponse.json(getProject(id));
+  await patchSlideSpec(id, index, spec);
+  return NextResponse.json(await getProject(id));
 }

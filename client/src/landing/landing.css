@@ -1,0 +1,104 @@
+/* Landing page only (landing.html). The shadcn tokens come from ../index.css. */
+
+.lp {
+  --lp-ring-r: 340px;
+  background: radial-gradient(120% 80% at 50% -10%, oklch(0.22 0.08 288) 0%, oklch(0.12 0.02 285) 45%, oklch(0.08 0.01 280) 100%) fixed;
+}
+@media (max-width: 640px) {
+  .lp { --lp-ring-r: 230px; }
+}
+
+.lp-vignette {
+  background: radial-gradient(ellipse at center, transparent 40%, oklch(0.08 0.01 280 / 0.85) 100%);
+}
+
+/* keeps the hero copy readable over the 3D world */
+.lp-hero-shade {
+  background: radial-gradient(55% 60% at 25% 50%, oklch(0.09 0.015 280 / 0.85), transparent 75%);
+}
+
+.lp-gradient-text {
+  background: linear-gradient(100deg, #c4b5fd 0%, #a78bfa 35%, #22d3ee 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* the studio demo floating in 3D */
+.lp-stage {
+  position: relative;
+  will-change: transform, opacity, filter;
+}
+.lp-stage .lp-demo {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.04),
+    0 40px 120px -20px rgb(124 58 237 / 0.45),
+    0 0 80px -10px rgb(34 211 238 / 0.18);
+}
+.lp-reflection {
+  position: absolute;
+  inset: 100% 4% auto;
+  height: 40%;
+  margin-top: 12px;
+  border-radius: 1rem;
+  background: linear-gradient(to bottom, rgb(167 139 250 / 0.18), transparent 70%);
+  filter: blur(18px);
+  transform: rotateX(70deg);
+  transform-origin: top;
+}
+
+.lp-grid {
+  background-image: radial-gradient(rgb(255 255 255 / 0.07) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+
+.lp-shimmer {
+  background: linear-gradient(90deg, rgb(255 255 255 / 0.06) 0%, rgb(255 255 255 / 0.18) 50%, rgb(255 255 255 / 0.06) 100%);
+  background-size: 200% 100%;
+  animation: lp-shimmer 1.6s linear infinite;
+}
+@keyframes lp-shimmer { to { background-position: -200% 0; } }
+
+.lp-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 1em;
+  margin-left: 1px;
+  vertical-align: -0.15em;
+  background: #c4b5fd;
+  animation: lp-blink 1s steps(1) infinite;
+}
+@keyframes lp-blink { 50% { opacity: 0; } }
+
+.lp-pulse { animation: lp-pulse 1.2s ease-in-out infinite; }
+@keyframes lp-pulse { 50% { opacity: 0.3; transform: scale(0.7); } }
+
+.lp-text-cool {
+  background: linear-gradient(100deg, #c4b5fd, #22d3ee);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.lp-text-warm {
+  background: linear-gradient(100deg, #fdba74, #f472b6);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.lp-engine {
+  backface-visibility: hidden;
+  box-shadow: 0 20px 60px -20px rgb(124 58 237 / 0.5);
+}
+
+.lp-cta-glow {
+  background:
+    radial-gradient(60% 80% at 20% 0%, rgb(167 139 250 / 0.28), transparent 70%),
+    radial-gradient(50% 70% at 90% 100%, rgb(34 211 238 / 0.2), transparent 70%);
+  animation: lp-glow 8s ease-in-out infinite alternate;
+}
+@keyframes lp-glow { to { transform: scale(1.15) rotate(4deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-shimmer, .lp-caret, .lp-pulse, .lp-cta-glow { animation: none; }
+}

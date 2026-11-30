@@ -32,5 +32,10 @@ export default defineConfig({
       "/remocn-thumbs": { target: BACKEND, changeOrigin: true },
     },
   },
-  build: { outDir: "dist", chunkSizeWarningLimit: 2000 },
+  build: {
+    outDir: "dist",
+    chunkSizeWarningLimit: 2000,
+    // the studio, plus the standalone landing page (landing.html)
+    rollupOptions: { input: { main: path.resolve(__dirname, "index.html"), landing: path.resolve(__dirname, "landing.html") } },
+  },
 });

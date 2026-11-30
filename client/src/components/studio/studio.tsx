@@ -294,7 +294,7 @@ export function Studio() {
           {studio.loading ? <div className="pm-shimmer h-full" /> : <PreviewPanel studio={studio} registry={registry} recent={recent} onOpenPanel={setPanel} />}
         </main>
         {chatOpen ? (
-          <div className="w-[340px] shrink-0 border-l xl:w-[380px]">
+          <div className="w-[min(340px,85vw)] min-w-0 shrink-0 border-l xl:w-[380px]">
             <ChatPanel studio={studio} llmOnline={llm?.online ?? null} llmProvider={llm?.provider ?? "local"} onFold={() => setChatOpen(false)} />
           </div>
         ) : (

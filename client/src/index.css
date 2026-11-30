@@ -151,8 +151,32 @@
   animation: pm-shimmer 1.6s linear infinite;
 }
 @keyframes pm-shimmer { to { background-position: -200% 0; } }
+/* ambient mode behind the video player: a slow breathing drift of the colour pools */
+@keyframes pm-ambient-in { from { opacity: 0; } }
+@keyframes pm-ambient {
+  from { transform: scale(1) translate3d(0, 0, 0); }
+  to { transform: scale(1.08) translate3d(1.5%, -1.5%, 0); }
+}
+.pm-ambient-in { animation: pm-ambient-in 1.2s ease-out; }
+.pm-ambient { animation: pm-ambient 14s ease-in-out infinite alternate; will-change: transform; }
+@media (prefers-reduced-motion: reduce) { .pm-ambient-in, .pm-ambient { animation: none; } }
 .pm-grid-bg {
   background-image: radial-gradient(oklch(1 0 0 / 7%) 1px, transparent 1px);
   background-size: 18px 18px;
+}
+/* studio stage: soft violet glow behind the player */
+.pm-stage-glow {
+  background: radial-gradient(60% 55% at 50% 40%, color-mix(in oklch, var(--primary) 14%, transparent), transparent 72%);
+}
+/* player frame: a padded bezel with a primary glow */
+.pm-frame {
+  background: linear-gradient(180deg, color-mix(in oklch, var(--card) 92%, white 4%), var(--card));
+  box-shadow: 0 40px 80px -36px oklch(0 0 0 / 70%), 0 0 70px -24px color-mix(in oklch, var(--primary) 55%, transparent);
+}
+.pm-gradient-text {
+  background: linear-gradient(90deg, var(--primary), oklch(0.78 0.13 185));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 @media (prefers-reduced-motion: reduce) { .pm-shimmer { animation: none; } }

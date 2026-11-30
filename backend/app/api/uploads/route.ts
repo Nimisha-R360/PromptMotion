@@ -26,10 +26,12 @@ export async function POST(req: Request) {
   if (allMedia && (instructions || hasVideo)) {
     if (instructions.length < 3) return apiError(400, "need_prompt", "Type what the video should be about, then attach the clips");
     const title = instructions.split(/[.\n!?]/)[0].slice(0, 70) || "Untitled video";
-    const id = createProject({ title, mode: "prompt", prompt: instructions, stage: "outline" });
-    const media = await Promise.all(files.slice(0, 20).map(async (f) => saveAsset(id, Buffer.from(await f.arrayBuffer()), mediaMime(f.name)!, f.name)));
-    addMessage(id, "user", "text", instructions, { media });
-    return NextResponse.json(getProject(id), { status: 201 });
+    const id = await createProject({ title, mode: "prompt", prompt: instructions, stage: "outline" });
+    const media: string[] = [];
+    // sequential: keeps the files in the order they were attached
+    for (const f of files.slice(0, 20)) media.push(await saveAsset(id, Buffer.from(await f.arrayBuffer()), mediaMime(f.name)!, f.name));
+    await addMessage(id, "user", "text", instructions, { media });
+    return NextResponse.json(await getProject(id), { status: 201 });
   }
   const bad = files.find((f) => !SUPPORTED.includes(path.extname(f.name).toLowerCase()));
   if (bad) return apiError(400, "unsupported", `Unsupported file: ${bad.name}. Supported: ${SUPPORTED.join(" ")}`);
@@ -44,13 +46,15 @@ export async function POST(req: Request) {
   if (!deck.slides.length) return apiError(422, "empty", "No slides with content were found in the upload");
 
   const sourceName = files.map((f) => f.name).join(", ").slice(0, 200);
-  const id = createProject({ title: deck.title, mode: "upload", prompt: instructions, stage: "outline_review", sourceName });
-  const briefs: SlideBrief[] = deck.slides.slice(0, 40).map((s) => ({ ...s.brief, locked: true, image: s.image ? saveAsset(id, s.image.data, s.image.mime) : undefined }));
-  replaceSlides(id, briefs);
-  addMessage(id, "user", "text", `Uploaded ${sourceName}${instructions ? `\n\n${instructions}` : ""}`);
-  addMessage(id, "assistant", "outline", `I found **${briefs.length} slides** in ${sourceName}. I'll keep your content and design each slide with animated components. Approve to start with slide 1.`, {
+  const id = await createProject({ title: deck.title, mode: "upload", prompt: instructions, stage: "outline_review", sourceName });
+  const briefs: SlideBrief[] = [];
+  // sequential: keeps the slides' images in upload order
+  for (const s of deck.slides.slice(0, 40)) briefs.push({ ...s.brief, locked: true, image: s.image ? await saveAsset(id, s.image.data, s.image.mime) : undefined });
+  await replaceSlides(id, briefs);
+  await addMessage(id, "user", "text", `Uploaded ${sourceName}${instructions ? `\n\n${instructions}` : ""}`);
+  await addMessage(id, "assistant", "outline", `I found **${briefs.length} slides** in ${sourceName}. I'll keep your content and design each slide with animated components. Approve to start with slide 1.`, {
     slides: briefs.map((b) => ({ title: b.title, goal: [b.subtitle, ...(b.bullets ?? [])].filter(Boolean).join(" · ").slice(0, 140) || (b.image ? "Image slide" : ""), layout: undefined })),
     usedLlm: false,
   });
-  return NextResponse.json(getProject(id), { status: 201 });
+  return NextResponse.json(await getProject(id), { status: 201 });
 }

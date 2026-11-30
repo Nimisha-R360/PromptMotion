@@ -18,7 +18,7 @@ const Body = z.object({
 /** Make voiceovers (write narration with the AI where missing, record it with the local voice) — streamed as SSE. */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const project = getProject(id);
+  const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   if (!voiceoverLanguageOk(project.options.language)) return apiError(409, "unsupported_language", `The voice speaks English only, and this video is in ${project.options.language}.`);
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
@@ -39,7 +39,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     try {
       if (index != null) await voiceSlide(id, index, r, { rewrite });
       else await voiceVideo(id, r);
-      send("done", getProject(id));
+      send("done", await getProject(id));
     } finally {
       clearInterval(beat);
       setActivity(null);

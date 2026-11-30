@@ -1,0 +1,22 @@
+# Local PostgreSQL 17 + pgvector for Prompt Motion (DATABASE_URL default: postgres://prompt_motion:prompt_motion@127.0.0.1:5433/prompt_motion)
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg17
+    container_name: prompt-motion-pg
+    environment:
+      POSTGRES_USER: prompt_motion
+      POSTGRES_PASSWORD: prompt_motion
+      POSTGRES_DB: prompt_motion
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - prompt-motion-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prompt_motion"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+
+volumes:
+  prompt-motion-pgdata:
+    name: prompt-motion-pgdata

@@ -12,7 +12,7 @@ export const runtime = "nodejs";
 type Ctx = { params: Promise<{ id: string }> };
 
 export async function GET(_req: Request, { params }: Ctx) {
-  const project = getProject((await params).id);
+  const project = await getProject((await params).id);
   if (!project) return apiError(404, "not_found", "Project not found");
   return NextResponse.json(project);
 }
@@ -30,22 +30,22 @@ const PatchBody = z.object({
 
 export async function PATCH(req: Request, { params }: Ctx) {
   const { id } = await params;
-  if (!getProject(id)) return apiError(404, "not_found", "Project not found");
+  if (!(await getProject(id))) return apiError(404, "not_found", "Project not found");
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const { voiceover, ...rest } = parsed.data;
-  updateProject(id, rest as Parameters<typeof updateProject>[1]);
+  await updateProject(id, rest as Parameters<typeof updateProject>[1]);
   if (voiceover) {
-    const next = setVoiceover(id, voiceover);
+    const next = await setVoiceover(id, voiceover);
     // load the voice model now, so the first recording doesn't wait for it
     if (next.on) warmUpVoice();
   }
-  return NextResponse.json(getProject(id));
+  return NextResponse.json(await getProject(id));
 }
 
 export async function DELETE(_req: Request, { params }: Ctx) {
   const { id } = await params;
-  if (!deleteProject(id)) return apiError(404, "not_found", "Project not found");
+  if (!(await deleteProject(id))) return apiError(404, "not_found", "Project not found");
   deleteProjectAssets(id);
   return new Response(null, { status: 204 });
 }

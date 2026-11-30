@@ -1,11 +1,11 @@
 import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
-import { db } from "@backend/lib/db";
+import { exec, query, tx } from "@backend/lib/db";
 
 /**
  * Optional cloud models for the agents: Claude (Anthropic API), ChatGPT (OpenAI API) or Groq (Groq API, OpenAI-compatible).
- * The provider + API keys are stored in the local SQLite `app_settings` table (falling back to env vars), and
+ * The provider + API keys are stored in the PostgreSQL `app_settings` table (falling back to env vars), and
  * `chatJson` in lib/llm.ts routes every request through `cloudChat` when a cloud provider is selected.
  */
 export type LlmProvider = "local" | "anthropic" | "openai" | "groq";
@@ -42,13 +42,30 @@ export interface PublicLlmSettings {
 const KEYS = ["provider", "anthropicApiKey", "anthropicModel", "openaiApiKey", "openaiModel", "groqApiKey", "groqModel"] as const;
 type SettingKey = (typeof KEYS)[number];
 
-function readAll(): Partial<Record<SettingKey, string>> {
-  const rows = db.prepare("SELECT key, value FROM app_settings WHERE key LIKE 'llm.%'").all() as { key: string; value: string }[];
-  return Object.fromEntries(rows.map((r) => [r.key.slice(4), r.value]));
+/**
+ * Cheaper models for background work (memory extraction and summaries), per provider. The director and the designer
+ * keep using the selected model.
+ */
+export const AUX_MODELS: Record<CloudProvider, string> = {
+  anthropic: process.env.ANTHROPIC_AUX_MODEL ?? "claude-haiku-5-5",
+  openai: process.env.OPENAI_AUX_MODEL ?? "gpt-5-mini",
+  groq: process.env.GROQ_AUX_MODEL ?? DEFAULT_MODELS.groq,
+};
+
+/** Settings are read on every model call: a short cache keeps that off the database (cleared on save). */
+const SETTINGS_TTL_MS = 5_000;
+let settingsCache: { at: number; value: Partial<Record<SettingKey, string>> } | null = null;
+
+async function readAll(): Promise<Partial<Record<SettingKey, string>>> {
+  if (settingsCache && Date.now() - settingsCache.at < SETTINGS_TTL_MS) return settingsCache.value;
+  const rows = await query<{ key: string; value: string }>("SELECT key, value FROM app_settings WHERE key LIKE 'llm.%'");
+  const value = Object.fromEntries(rows.map((r) => [r.key.slice(4), r.value])) as Partial<Record<SettingKey, string>>;
+  settingsCache = { at: Date.now(), value };
+  return value;
 }
 
-export function getLlmSettings(): LlmSettings {
-  const s = readAll();
+export async function getLlmSettings(): Promise<LlmSettings> {
+  const s = await readAll();
   const envProvider = process.env.LLM_PROVIDER as LlmProvider | undefined;
   const provider = (s.provider ?? envProvider) as LlmProvider | undefined;
   return {
@@ -62,7 +79,7 @@ export function getLlmSettings(): LlmSettings {
   };
 }
 
-export function publicLlmSettings(s: LlmSettings = getLlmSettings()): PublicLlmSettings {
+export function publicLlmSettings(s: LlmSettings): PublicLlmSettings {
   return {
     provider: s.provider,
     anthropicModel: s.anthropicModel,
@@ -75,25 +92,28 @@ export function publicLlmSettings(s: LlmSettings = getLlmSettings()): PublicLlmS
 }
 
 /** Partial update. An empty string clears a stored value (keys/models fall back to env vars / defaults). */
-export function saveLlmSettings(patch: Partial<Record<SettingKey, string | null>>): LlmSettings {
-  const upsert = db.prepare(
-    "INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')",
-  );
-  const del = db.prepare("DELETE FROM app_settings WHERE key = ?");
-  db.transaction(() => {
+export async function saveLlmSettings(patch: Partial<Record<SettingKey, string | null>>): Promise<LlmSettings> {
+  await tx(async (db) => {
     for (const k of KEYS) {
       if (!(k in patch) || patch[k] === undefined) continue;
       const v = patch[k]?.trim() ?? "";
-      if (v) upsert.run(`llm.${k}`, v);
-      else del.run(`llm.${k}`);
+      if (v)
+        await exec(
+          "INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()",
+          [`llm.${k}`, v],
+          db,
+        );
+      else await exec("DELETE FROM app_settings WHERE key = $1", [`llm.${k}`], db);
     }
-  })();
+  });
+  settingsCache = null;
   resetClients();
   return getLlmSettings();
 }
 
 /** The active cloud provider (with its key + model), or null when the local model is selected. */
-export function activeCloud(s: LlmSettings = getLlmSettings()): { provider: CloudProvider; apiKey: string | null; model: string } | null {
+export async function activeCloud(settings?: LlmSettings): Promise<{ provider: CloudProvider; apiKey: string | null; model: string } | null> {
+  const s = settings ?? (await getLlmSettings());
   if (s.provider === "anthropic") return { provider: "anthropic", apiKey: s.anthropicApiKey, model: s.anthropicModel };
   if (s.provider === "openai") return { provider: "openai", apiKey: s.openaiApiKey, model: s.openaiModel };
   if (s.provider === "groq") return { provider: "groq", apiKey: s.groqApiKey, model: s.groqModel };
@@ -276,11 +296,12 @@ async function probeCloud(cloud: { provider: CloudProvider; apiKey: string; mode
 const verified = new Map<string, CloudCheck & { at: number }>();
 
 /** The key + model that would be used for `provider` if `patch` were saved (blank fields fall back to stored / env / default). */
-export function resolveCloud(
+export async function resolveCloud(
   provider: CloudProvider,
   patch: { apiKey?: string; model?: string } = {},
-  s: LlmSettings = getLlmSettings(),
-): { provider: CloudProvider; apiKey: string; model: string } {
+  settings?: LlmSettings,
+): Promise<{ provider: CloudProvider; apiKey: string; model: string }> {
+  const s = settings ?? (await getLlmSettings());
   const stored = {
     anthropic: { apiKey: s.anthropicApiKey, model: s.anthropicModel },
     openai: { apiKey: s.openaiApiKey, model: s.openaiModel },

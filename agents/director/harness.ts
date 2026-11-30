@@ -148,10 +148,10 @@ export class DirectorGuard extends InterventionHandler {
     super();
   }
 
-  override beforeToolCall(event: BeforeToolCallEvent) {
+  override async beforeToolCall(event: BeforeToolCallEvent) {
     const name = event.toolUse.name;
     const input = (event.toolUse.input ?? {}) as Record<string, unknown>;
-    const p = getProject(this.turn.projectId);
+    const p = await getProject(this.turn.projectId);
     if (!p) return { type: "proceed" as const };
 
     // efficiency: never run the same call twice in one turn
@@ -338,8 +338,8 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
  * ask_user). Facts are on the review cards the actions post; this adds the human side: what was done and why,
  * plus clickable next steps.
  */
-export function composeReply(turn: TurnState): { content: string; meta: Record<string, unknown> } | null {
-  const p = getProject(turn.projectId);
+export async function composeReply(turn: TurnState): Promise<{ content: string; meta: Record<string, unknown> } | null> {
+  const p = await getProject(turn.projectId);
   if (!p || turn.answered) return null;
   const done = turn.calls.filter((c) => c.ok);
   const failed = turn.calls.filter((c) => !c.ok);
@@ -362,8 +362,8 @@ export function composeReply(turn: TurnState): { content: string; meta: Record<s
 }
 
 /** Suggestions for a message a tool posts itself (answer_question / ask_user). */
-export function turnSuggestions(turn: TurnState, extra: string[] = []): string[] {
-  const p = getProject(turn.projectId);
+export async function turnSuggestions(turn: TurnState, extra: string[] = []): Promise<string[]> {
+  const p = await getProject(turn.projectId);
   const list = cleanSuggestions([...extra, ...turn.suggestions], turn.message);
   return p ? withApprove(p, list.length ? list : defaultSuggestions(p)) : list;
 }

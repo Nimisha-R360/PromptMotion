@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, Download, Film, Loader2, MessageSquare, PanelRightClose, Paperclip, Plus, RefreshCw, SendHorizontal, TriangleAlert, CircleCheck, ListChecks, Sparkles, MessageCircleQuestion, X, Clapperboard } from "lucide-react";
+import { Check, Download, Film, Loader2, Square, MessageSquare, PanelRightClose, Paperclip, Plus, RefreshCw, SendHorizontal, TriangleAlert, CircleCheck, ListChecks, Sparkles, MessageCircleQuestion, X, Clapperboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
@@ -106,7 +106,7 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-sidebar">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden bg-sidebar">
       <div className="flex h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4">
         <Sparkles className="size-4 text-primary" />
         <h2 className="text-sm font-semibold">AI director</h2>
@@ -117,8 +117,8 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
         )}
       </div>
 
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="flex flex-col gap-3 p-4" aria-live="polite">
+      <ScrollArea className="min-h-0 flex-1 [&_[data-slot=scroll-area-viewport]>div]:!block">
+        <div className="flex min-w-0 flex-col gap-3 p-3 sm:p-4" aria-live="polite">
           <AssistantBubble>
             <p>
               Hi! I&apos;m your motion director. <strong className="text-foreground">Describe a video</strong> or{" "}
@@ -211,13 +211,13 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
       )}
 
       <form
-        className="flex items-end gap-2 p-3"
+        className="flex min-w-0 items-end gap-2 p-3"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
         }}
       >
-        <Button type="button" variant="ghost" size="icon" aria-label="Upload slides, images or video clips" title="Upload slides (.pptx .pdf .md) or attach images / video clips" disabled={!!busy} onClick={() => fileRef.current?.click()}>
+        <Button type="button" variant="ghost" size="icon" className="shrink-0" aria-label="Upload slides, images or video clips" title="Upload slides (.pptx .pdf .md) or attach images / video clips" disabled={!!busy} onClick={() => fileRef.current?.click()}>
           <Paperclip />
         </Button>
         <input
@@ -254,11 +254,23 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
           }}
           placeholder={attached.length ? (project ? `What should slide ${studio.previewIndex + 1} say or show with ${attached.length > 1 ? "these" : "this"}? (or name a slide)` : "Describe the video to make with these files…") : placeholder}
           rows={1}
-          className="max-h-40 min-h-10 resize-none text-sm"
+          className="max-h-40 min-h-10 min-w-0 resize-none text-sm wrap-anywhere"
         />
-        <Button type="submit" size="icon" aria-label="Send" disabled={(!text.trim() && !attached.length) || !!busy}>
-          {busy ? <Loader2 className="animate-spin" /> : <SendHorizontal />}
-        </Button>
+        {busy ? (
+          // while the agent works the send button becomes a stop button (Esc does the same)
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button type="button" size="icon" aria-label="Stop the agent" onClick={studio.cancel} className="shrink-0 rounded-full">
+                <Square className="size-3.5 fill-current" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="top">Stop (Esc)</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Button type="submit" size="icon" aria-label="Send" className="shrink-0" disabled={!text.trim() && !attached.length}>
+            <SendHorizontal />
+          </Button>
+        )}
       </form>
     </div>
   );
@@ -276,7 +288,7 @@ function Elapsed({ since }: { since: number }) {
 function UserBubble({ text, options, media = [] }: { text: string; options?: unknown; media?: { ref: string; url: string; kind?: string; name?: string }[] }) {
   const opts = parseStartOptions(options);
   return (
-    <div className="ml-8 flex flex-col items-end gap-1 self-end">
+    <div className="ml-6 flex max-w-[calc(100%-1.5rem)] min-w-0 flex-col items-end gap-1 self-end sm:ml-8 sm:max-w-[calc(100%-2rem)]">
       {media.length > 0 && (
         <div className="flex flex-wrap justify-end gap-1">
           {media.map((m) =>
@@ -291,7 +303,7 @@ function UserBubble({ text, options, media = [] }: { text: string; options?: unk
           )}
         </div>
       )}
-      <div className="rounded-2xl rounded-br-sm bg-primary px-3 py-2 text-sm whitespace-pre-wrap text-primary-foreground">
+      <div className="max-w-full min-w-0 rounded-2xl rounded-br-sm bg-primary px-3 py-2 text-sm whitespace-pre-wrap wrap-anywhere text-primary-foreground">
         {text}
         {/* "Start faster" options picked on the start screen */}
         {hasStartOptions(opts) && <span className="mt-1 block text-[11px] opacity-80">{startOptionsLabel(opts)}</span>}
@@ -322,11 +334,11 @@ function AttachmentChip({ file, onRemove }: { file: File; onRemove: () => void }
 
 function AssistantBubble({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className="mr-6 flex gap-2">
+    <div className="mr-2 flex min-w-0 gap-2 sm:mr-6">
       <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
         <Sparkles className="size-3.5" />
       </span>
-      <div className={cn("min-w-0 flex-1 rounded-2xl rounded-tl-sm border bg-card/70 px-3 py-2 text-sm text-muted-foreground", className)}>{children}</div>
+      <div className={cn("min-w-0 flex-1 rounded-2xl rounded-tl-sm border bg-card/70 px-3 py-2 text-sm wrap-anywhere text-muted-foreground", className)}>{children}</div>
     </div>
   );
 }
