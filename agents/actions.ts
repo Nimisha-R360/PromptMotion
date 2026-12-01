@@ -1,5 +1,5 @@
 import "server-only";
-import { addMessage, getProject, insertSlideAfter, patchSlideSpec, replaceSlides, saveSlideSpec, setSlideStatus, updateProject, updateSlideBrief } from "@backend/lib/data/projects";
+import { addMessage, deleteSlideAt, getProject, insertSlideAfter, moveSlideTo, patchSlideSpec, replaceSlides, saveSlideSpec, setSlideStatus, updateProject, updateSlideBrief } from "@backend/lib/data/projects";
 import { generateOutline, generateSlide, KEEP_RE, themeFromFeedback } from "@agents/designer";
 import { DESIGNER_SYSTEM, slotsFor } from "@agents/designer/schema";
 import { isWarm, type LlmPhase } from "@agents/llm";
@@ -331,4 +331,63 @@ export async function splitSlide(projectId: string, index: number, r: Reporter) 
   await updateProject(projectId, { currentIndex: index, stage: "designing" });
   await reviewCard(projectId, index, `Split slide ${index + 1}: the first ${half} ${key} stay here, the rest moved to a new slide ${index + 2}.`);
   return { slide: index + 1, newSlide: index + 2, moved: list.length - half };
+}
+
+// ─────────────── slide order: remove / move ───────────────
+
+const titleOf = (p: Project, i: number) => p.slides[i]?.spec?.title ?? p.slides[i]?.brief.title ?? `slide ${i + 1}`;
+const canRestructure = (p: Project) => p.stage !== "outline" && p.slides.length > 0;
+/** the slide titles in their current order (for the agent's reply) */
+const slideOrder = async (projectId: string) => {
+  const p = await need(projectId);
+  return p.slides.map((_, i) => titleOf(p, i));
+};
+
+/** Remove slides (1 or more, 0-based indices). The rest close up; approvals are kept. */
+export async function deleteSlides(projectId: string, indices: number[], r: Reporter) {
+  const p = await need(projectId);
+  if (!canRestructure(p)) throw new ActionError("There are no slides yet — plan the outline first.");
+  const list = [...new Set(indices)].sort((a, b) => b - a); // from the end, so earlier indices stay valid
+  const bad = list.find((i) => i < 0 || i >= p.slides.length);
+  if (bad !== undefined) throw new ActionError(`The video has ${p.slides.length} slides — slide ${bad + 1} doesn't exist.`);
+  if (list.length >= p.slides.length) throw new ActionError("A video needs at least one slide, so I can't remove all of them.");
+  const titles = [...list].reverse().map((i) => `slide ${i + 1} “${titleOf(p, i)}”`);
+  r.status("editing", list.length > 1 ? `Removing ${list.length} slides…` : `Removing slide ${list[0] + 1}…`);
+  for (const i of list) await deleteSlideAt(projectId, i);
+  const after = await need(projectId);
+  // keep the same slide in view when it still exists; otherwise the slide that took the removed one's place
+  const current = Math.min(after.slides.length - 1, Math.max(0, p.currentIndex - list.filter((i) => i < p.currentIndex).length));
+  const allApproved = after.slides.every((s) => s.status === "approved");
+  await updateProject(projectId, { currentIndex: current, ...(p.stage === "designing" && allApproved ? { stage: "complete" as const } : {}) });
+  return { removed: list.map((i) => i + 1).reverse(), titles, remaining: after.slides.length };
+}
+
+/** Move the slide at `from` so it ends up at position `to` (0-based). Designs and approvals travel with it. */
+export async function moveSlide(projectId: string, from: number, to: number, r: Reporter) {
+  const p = await need(projectId);
+  if (!canRestructure(p)) throw new ActionError("There are no slides yet — plan the outline first.");
+  const n = p.slides.length;
+  if (from < 0 || from >= n) throw new ActionError(`The video has ${n} slides — slide ${from + 1} doesn't exist.`);
+  const dest = Math.min(n - 1, Math.max(0, to));
+  if (dest === from) throw new ActionError(`Slide ${from + 1} is already in that position.`);
+  r.status("editing", `Moving slide ${from + 1} to position ${dest + 1}…`);
+  const title = titleOf(p, from);
+  await moveSlideTo(projectId, from, dest);
+  await updateProject(projectId, { currentIndex: dest });
+  return { moved: title, from: from + 1, to: dest + 1, order: await slideOrder(projectId) };
+}
+
+/** Exchange two slides' positions. */
+export async function swapSlides(projectId: string, a: number, b: number, r: Reporter) {
+  const [lo, hi] = a < b ? [a, b] : [b, a];
+  if (lo === hi) throw new ActionError("Pick two different slides to swap.");
+  const p = await need(projectId);
+  if (!canRestructure(p)) throw new ActionError("There are no slides yet — plan the outline first.");
+  if (lo < 0 || hi >= p.slides.length) throw new ActionError(`The video has ${p.slides.length} slides — use slide numbers from 1 to ${p.slides.length}.`);
+  r.status("editing", `Swapping slides ${lo + 1} and ${hi + 1}…`);
+  // hi → lo's place (lo shifts to lo+1), then that one → hi
+  await moveSlideTo(projectId, hi, lo);
+  await moveSlideTo(projectId, lo + 1, hi);
+  await updateProject(projectId, { currentIndex: lo });
+  return { swapped: [lo + 1, hi + 1], order: await slideOrder(projectId) };
 }

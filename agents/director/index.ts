@@ -2,8 +2,8 @@ import "server-only";
 import { z } from "zod";
 import { Agent, Message, SlidingWindowConversationManager, SequentialToolExecutor, tool, type MessageData, type ToolContext } from "@strands-agents/sdk";
 import { DYNAMIC_MARKER, LocalGrammarModel } from "./model";
-import { composeReply, DirectorGuard, DirectorHarness, directTurn, isInfoQuestion, newTurn, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
-import { ActionError, applyComponent, approveOutline, approveSlide, changeTheme, designSlide, editText, placeMedia, planOutline, splitSlide, type Reporter } from "@agents/actions";
+import { composeReply, DirectorGuard, DirectorHarness, directTurn, isInfoQuestion, newTurn, parseSlideOrder, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
+import { ActionError, applyComponent, approveOutline, approveSlide, changeTheme, deleteSlides, designSlide, editText, moveSlide, placeMedia, planOutline, splitSlide, swapSlides, type Reporter } from "@agents/actions";
 import { addMessage, getProject } from "@backend/lib/data/projects";
 import { nanoid } from "nanoid";
 import { commitWindow, getWindow } from "@backend/lib/data/memory";
@@ -61,6 +61,8 @@ Choose the tool:
 - put one of the user's uploaded images or video clips (MEDIA in PROJECT STATE) on a slide -> place_media
 - colour theme of the whole video -> change_theme
 - too much content on one slide -> split_slide
+- remove whole slides ("remove slide 2", "delete the pricing slide", "I don't need the last slide") -> delete_slide with their numbers
+- change the slide order ("move slide 1 after slide 4", "put the stats slide first", "swap slides 2 and 3") -> move_slide (position "before"/"after" target slide, or "to" a final position); a swap is two move_slide calls
 - any question ("why…", "what…", "which…", "how…", "can you…?") about the project, slides or the app -> answer_question, using PROJECT STATE to answer
 - an out-of-scope question or request -> answer_question with exactly: "I can only help with your video here — planning, designing and animating its slides. What would you like to change?"
 - only when an instruction is too vague to act on -> ask_user with one short question (never repeat the user's question back)
@@ -81,6 +83,8 @@ user: switch to the ocean theme and make slide 1 bolder
 {"thought":"Two requests: theme, then a look change -> change_theme + design_slide","calls":[{"tool":"change_theme","args":{"theme":"ocean"}},{"tool":"design_slide","args":{"slide":1,"feedback":"bolder"}}],"reply":"Switching to Ocean and giving slide 1 a bolder, punchier look.","suggestions":["Approve","Back to the old theme","Even bolder"]}
 user: who is the prime minister of india?
 {"thought":"General-knowledge question, not about this video -> out of scope, decline via answer_question","calls":[{"tool":"answer_question","args":{"answer":"I can only help with your video here — planning, designing and animating its slides. What would you like to change?"}}],"reply":"","suggestions":["Make it more energetic","Change the theme","Approve"]}
+user: move slide 1 after slide 4
+{"thought":"Reorder: slide 1 goes after slide 4 -> move_slide","calls":[{"tool":"move_slide","args":{"slide":1,"position":"after","target":4}}],"reply":"Moving your first slide so it plays after slide 4.","suggestions":["Move it back","Remove slide 2","Approve"]}
 user: make it better
 {"thought":"Too vague: better how? -> ask_user with options","calls":[{"tool":"ask_user","args":{"question":"Happy to! What should change on slide 2 — the energy, the layout or the colours?","options":["More energetic","Different layout","Brighter colours"]}}],"reply":"","suggestions":[]}
 App facts: 80 core animation components (Remotion, anime.js, Motion, GSAP) plus ~870 remocn components (React/Remotion text effects, shader backgrounds, animated icons and full-frame UI scenes for "showcase" slides), 11 layouts, 6 visual styles, 8 themes; export as a video HTML file or an animated web page; desktop/tablet/mobile previews.`;
@@ -264,6 +268,33 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
       },
     }),
     tool({
+      name: "delete_slide",
+      description: "Remove whole slides from the video (by number). The slides after them move up; designs and approvals of the other slides are kept.",
+      inputSchema: z.object({ slides: z.array(slideNo).min(1) }),
+      callback: async (i, ctx) => {
+        // DirectorGuard only lets this run when the user's message asks to remove something
+        const res = await guard("delete_slide", i, () => deleteSlides(projectId, i.slides.map(idx), r));
+        if (res.ok) handBack(ctx, "the new slide order");
+        return res;
+      },
+    }),
+    tool({
+      name: "move_slide",
+      description:
+        "Change the slide order: put slide `slide` before or after slide `target`, or with position \"to\" make `target` its new position number (1 = first). Designs and approvals travel with the slide.",
+      inputSchema: z.object({ slide: slideNo, position: z.enum(["before", "after", "to"]), target: slideNo }),
+      callback: async (i, ctx) => {
+        const res = await guard("move_slide", i, () => {
+          const from = idx(i.slide);
+          const t = idx(i.target);
+          const to = i.position === "to" ? t : i.position === "after" ? (from < t ? t : t + 1) : from < t ? t - 1 : t;
+          return moveSlide(projectId, from, to, r);
+        });
+        if (res.ok) handBack(ctx, "the new slide order");
+        return res;
+      },
+    }),
+    tool({
       name: "answer_question",
       description:
         "Answer the user's question about this project, its slides or the Prompt Motion app in one or two sentences. For any out-of-scope question (general knowledge, trivia, anything not about this video) do not answer it: reply with the fixed decline from the instructions.",
@@ -410,6 +441,20 @@ export async function runAgentTurn(
           ? `Done — I've forgotten ${explicit.deleted.map((d) => `“${d}”`).join(", ")}.`
           : "I couldn't find anything like that in what I remember about this video.";
     await addMessage(projectId, "assistant", "text", content, { memory: explicit.op });
+    return { via: "agent", tools: used };
+  }
+
+  // Removing / reordering slides ("remove slide 2", "move slide 1 after slide 4", "swap slides 2 and 3") is exact
+  // bookkeeping: a clear command runs directly, without a model call (a small model tends to redesign instead).
+  // Anything less clear goes to the model, which has delete_slide / move_slide.
+  const order = !attached.length && project.stage !== "outline" && project.slides.length ? parseSlideOrder(message, project.slides.length, view) : null;
+  if (order) {
+    const tool = order.op === "delete" ? "delete_slide" : order.op === "swap" ? "swap_slides" : "move_slide";
+    const args = order.op === "delete" ? { slides: order.slides.map((i) => i + 1) } : order.op === "swap" ? { slides: [order.a + 1, order.b + 1] } : { slide: order.from + 1, to: order.to + 1 };
+    events.tool(tool, args);
+    const res =
+      order.op === "delete" ? await deleteSlides(projectId, order.slides, r) : order.op === "swap" ? await swapSlides(projectId, order.a, order.b, r) : await moveSlide(projectId, order.from, order.to, r);
+    await postReply(directTurn(projectId, message, tool, args, res));
     return { via: "agent", tools: used };
   }
 

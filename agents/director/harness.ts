@@ -114,6 +114,98 @@ export function namedEffect(message: string): { slot: Slot; effect: string } | n
   return null;
 }
 
+// ───────────────────────── slide order: remove / move / swap ─────────────────────────
+
+/** the user asks to remove a slide (the guard refuses delete_slide without it) */
+export const DELETE_INTENT = /\b(remove|delete|drop|discard|erase|get rid of|take (?:it|this|that|them|those|these|(?:the\s+)?slides?(?:\s*#?\d{1,2})?)\s+out|take out|cut|(?:don'?t|do not|no longer) need)\b/i;
+/** parts of a slide: "remove the subtitle on slide 2" removes a part (edit_text / apply_component), not the slide */
+const SLIDE_PART = /\b(title|subtitle|heading|headline|text|body|bullets?|points?|words?|lines?|images?|pictures?|photos?|logo|icons?|background|animations?|effects?|transitions?|charts?|graphs?|numbers?|stats?|captions?|cards?|buttons?|links?|emojis?|narration|voice(?:over)?|music)\b/i;
+
+const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/** slides the message names by title ("I don't need the What Users Say slide") → 1-based numbers */
+export function slidesNamed(message: string, p: Project): number[] {
+  const m = ` ${norm(message)} `;
+  return p.slides
+    .map((s, i) => ({ n: i + 1, t: norm(s.spec?.title ?? s.brief.title ?? "") }))
+    .filter((x) => x.t.length >= 4 && m.includes(` ${x.t} `))
+    .map((x) => x.n);
+}
+/** the message with the named slide titles taken out (so a title like "Key Stats" isn't read as a slide part) */
+const withoutTitles = (message: string, p: Project) =>
+  p.slides.reduce((m, s) => {
+    const t = norm(s.spec?.title ?? s.brief.title ?? "");
+    return t.length >= 4 ? m.replace(new RegExp(`\\b${t.replace(/ /g, "\\W+")}\\b`, "gi"), " ") : m;
+  }, message);
+/** the user asks to change the order (the guard refuses move_slide without it) */
+export const MOVE_INTENT = /\b(move|put|place|shift|bring|reorder|re-order|rearrange|swap|switch|exchange|order|before|after|first|last|end|start|beginning)\b/i;
+
+const ORDINAL: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10 };
+/** "slide 2", "slide #2", "2nd slide", "second slide", "last slide", "this slide" */
+const SLIDE_REF = String.raw`(?:slide\s*#?\s*\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s+slide|(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|final)\s+slide|(?:this|current)\s+slide)`;
+const LEAD = String.raw`^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:(?:just|now|also)\s+)?`;
+const TAIL = String.raw`(?:\s+(?:from|in|out of)\s+(?:the\s+|my\s+)?(?:slides|video|deck|presentation))?\s*(?:,?\s*please)?\s*[.!?]*$`;
+
+/** a slide reference → 0-based index (null when it can't be read) */
+function slideIndex(ref: string, count: number, inView: number): number | null {
+  const r = ref.toLowerCase();
+  if (/\b(this|current)\b/.test(r)) return inView;
+  if (/\b(last|final)\b/.test(r)) return count - 1;
+  const word = r.match(/\b(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\b/)?.[1];
+  if (word) return ORDINAL[word] - 1;
+  const n = Number(r.match(/\d{1,2}/)?.[0]);
+  return n >= 1 ? n - 1 : null;
+}
+
+export type SlideOrderCommand = { op: "delete"; slides: number[] } | { op: "move"; from: number; to: number } | { op: "swap"; a: number; b: number };
+
+/**
+ * A clear "remove slide 2" / "move slide 1 after slide 4" / "swap slides 2 and 3" command, parsed without the model
+ * (fast and exact; anything less clear goes to the model, which has delete_slide / move_slide). The whole message must
+ * be the command, so "remove the subtitle from slide 2" stays an edit. Indices are 0-based; `to` is the final position.
+ */
+export function parseSlideOrder(message: string, count: number, inView: number): SlideOrderCommand | null {
+  const m = message.trim().replace(/\s+/g, " ");
+
+  // remove slide 2 · delete slides 2 and 4 · get rid of the last slide · drop slide 3 from the video
+  const del = m.match(new RegExp(String.raw`${LEAD}(?:remove|delete|drop|discard|erase|get rid of|take out|cut)\s+(?:the\s+)?(${SLIDE_REF}|slides\s*#?\s*\d{1,2}(?:\s*(?:,|and|&)\s*(?:slide\s*)?#?\s*\d{1,2})+)${TAIL}`, "i"));
+  if (del) {
+    const ref = del[1];
+    const slides = /^slides\b/i.test(ref)
+      ? [...ref.matchAll(/\d{1,2}/g)].map((x) => Number(x[0]) - 1)
+      : [slideIndex(ref, count, inView)].filter((x): x is number => x !== null);
+    return slides.length ? { op: "delete", slides } : null;
+  }
+
+  // swap slides 2 and 3 · switch slide 1 with slide 4
+  const swap = m.match(new RegExp(String.raw`${LEAD}(?:swap|switch|exchange)\s+(?:the\s+)?(?:slides?\s*)?#?\s*(\d{1,2})\s*(?:and|with|&|,)\s*(?:slide\s*)?#?\s*(\d{1,2})${TAIL}`, "i"));
+  if (swap) return { op: "swap", a: Number(swap[1]) - 1, b: Number(swap[2]) - 1 };
+
+  // move slide 1 after slide 4 · put the last slide before slide 2
+  const rel = m.match(
+    new RegExp(String.raw`${LEAD}(?:move|put|place|shift|bring)\s+(?:the\s+)?(${SLIDE_REF})\s+(?:to\s+(?:be\s+)?|so\s+(?:that\s+)?it(?:'s|\s+is|\s+comes)\s+)?(?:right\s+|just\s+|directly\s+)?(before|after|ahead of|in front of|behind)\s+(?:the\s+)?(${SLIDE_REF}|\d{1,2}(?:st|nd|rd|th)?|first|last)${TAIL}`, "i"),
+  );
+  if (rel) {
+    const from = slideIndex(rel[1], count, inView);
+    const target = /^\d/.test(rel[3]) ? Number(rel[3].match(/\d+/)![0]) - 1 : slideIndex(/slide/i.test(rel[3]) ? rel[3] : `${rel[3]} slide`, count, inView);
+    if (from === null || target === null) return null;
+    const after = /after|behind/i.test(rel[2]);
+    const to = after ? (from < target ? target : target + 1) : from < target ? target - 1 : target;
+    return { op: "move", from, to };
+  }
+
+  // move slide 3 to the end / to the start / to position 2 / to slide 2 · make slide 4 the first slide
+  const abs =
+    m.match(new RegExp(String.raw`${LEAD}(?:move|put|place|shift|bring)\s+(?:the\s+)?(${SLIDE_REF})\s+(?:to|at|into)\s+(?:the\s+)?(end|back|start|beginning|front|top|first|last|(?:position|place|spot|slide)\s*#?\s*\d{1,2}|\d{1,2}(?:st|nd|rd|th)?)(?:\s+(?:position|place|spot|slide))?${TAIL}`, "i")) ??
+    m.match(new RegExp(String.raw`${LEAD}make\s+(?:the\s+)?(${SLIDE_REF})\s+(?:the\s+)?(first|last|\d{1,2}(?:st|nd|rd|th))\s+(?:slide|one)${TAIL}`, "i"));
+  if (abs) {
+    const from = slideIndex(abs[1], count, inView);
+    const where = abs[2].toLowerCase();
+    const to = /^(end|back|last)$/.test(where) ? count - 1 : /^(start|beginning|front|top|first)$/.test(where) ? 0 : Number(where.match(/\d+/)?.[0]) - 1;
+    return from === null || !Number.isInteger(to) ? null : { op: "move", from, to };
+  }
+  return null;
+}
+
 const waitingForApproval = (p: Project) => p.stage === "outline_review" || p.slides.some((s) => s.status === "review");
 
 // ───────────────────────── tool gating ─────────────────────────
@@ -128,6 +220,8 @@ export function toolsFor<T extends { name: string }>(project: Project, message: 
   if (project.stage === "outline_review" || designing) allowed.add("design_slide");
   if (designing && project.slides.some((s) => s.spec)) ["edit_text", "apply_component", "split_slide"].forEach((t) => allowed.add(t));
   if ((project.stage === "outline_review" || designing) && project.media.length) allowed.add("place_media");
+  // removing / reordering slides works on the outline and on designed slides alike
+  if (project.stage !== "outline" && project.slides.length) ["delete_slide", "move_slide"].forEach((t) => allowed.add(t));
   return all.filter((t) => allowed.has(t.name));
 }
 
@@ -178,6 +272,43 @@ export class DirectorGuard extends InterventionHandler {
           type: "deny" as const,
           reason: `The user named a specific effect — use apply_component with slot "${named.slot}" and effect "${named.effect}" (slide ${Number(input.slide) || p.currentIndex + 1}), not design_slide.`,
         };
+    }
+
+    if (name === "delete_slide") {
+      const list = Array.isArray(input.slides) ? input.slides.map(Number) : [];
+      // destructive: only when the user asked to remove something, never on a model's own initiative
+      if (!DELETE_INTENT.test(this.turn.message)) return { type: "deny" as const, reason: "The user did not ask to remove a slide. Act on what they asked." };
+      // "remove the subtitle on slide 2" removes part of a slide, never the whole slide
+      const rest = withoutTitles(this.turn.message, p);
+      if (SLIDE_PART.test(rest) && !/\b(whole|entire|full)\s+slides?\b/i.test(rest))
+        return {
+          type: "deny" as const,
+          reason: `The user wants to remove the ${rest.match(SLIDE_PART)![0]} from a slide, not the slide itself — use edit_text (text) or apply_component (effects), or ask_user if unsure.`,
+        };
+      // slides named by title are the ones to remove: a small model often picks a neighbouring number, so the call is
+      // corrected to exactly the slides the user named (unambiguous: their titles are in the message)
+      const named = slidesNamed(this.turn.message, p);
+      if (named.length && !named.every((n) => list.includes(n))) {
+        // keep any slide numbers the user also typed ("remove slide 2 and the What Users Say slide")
+        const typed = [...this.turn.message.matchAll(/\bslides?\s*#?\s*(\d{1,2}(?:\s*(?:,|and|&)\s*\d{1,2})*)/gi)].flatMap((m) => [...m[1].matchAll(/\d{1,2}/g)].map((d) => Number(d[0])));
+        const slides = [...new Set([...typed.filter((n) => n >= 1 && n <= p.slides.length), ...named])].sort((a, b) => a - b);
+        return { type: "transform" as const, apply: () => void (event.toolUse.input = { ...input, slides }), reason: "slides grounded in the titles the user named" };
+      }
+      if (!list.length || list.some((n) => !Number.isInteger(n) || n < 1 || n > p.slides.length))
+        return { type: "deny" as const, reason: `The video has ${p.slides.length} slides — use slide numbers from 1 to ${p.slides.length}.` };
+      if (new Set(list).size >= p.slides.length) return { type: "deny" as const, reason: "A video needs at least one slide — don't remove all of them." };
+    }
+
+    if (name === "move_slide") {
+      const n = Number(input.slide);
+      const t = Number(input.target);
+      if (!MOVE_INTENT.test(this.turn.message)) return { type: "deny" as const, reason: "The user did not ask to change the slide order. Act on what they asked." };
+      // slides named by title must be the ones involved (moved, or the one it goes before / after)
+      const named = slidesNamed(this.turn.message, p);
+      if (named.length && !named.every((x) => x === n || x === t))
+        return { type: "deny" as const, reason: `The user named ${named.map((x) => `slide ${x} “${p.slides[x - 1].spec?.title ?? p.slides[x - 1].brief.title}”`).join(" and ")} — use those slide numbers.` };
+      if ([n, t].some((x) => !Number.isInteger(x) || x < 1 || x > p.slides.length))
+        return { type: "deny" as const, reason: `The video has ${p.slides.length} slides — use slide numbers from 1 to ${p.slides.length}.` };
     }
 
     if (name === "approve_step") {
@@ -265,7 +396,10 @@ export class DirectorHarness implements Plugin {
 // ───────────────────────── reply + suggestions ─────────────────────────
 
 const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|change_theme|split_slide|answer_question|ask_user)\b/;
+const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|change_theme|split_slide|delete_slide|move_slide|answer_question|ask_user)\b/;
+
+/** tools whose reply is built from the action's result (what was removed / the new order) */
+const STRUCTURAL = new Set(["delete_slide", "move_slide", "swap_slides"]);
 
 /** A usable model reply: a real sentence for the user, not JSON, tool names or the user's message echoed back. */
 function cleanReply(reply: string, message: string): string | null {
@@ -328,6 +462,18 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
       return "The whole video now uses the new theme. Want to compare it with another one?";
     case "split_slide":
       return `Slide ${n} was too full, so it's now two slides (${n} and ${n + 1}).`;
+    case "delete_slide": {
+      const titles = (r.titles as string[] | undefined) ?? [];
+      const left = Number(r.remaining);
+      const what = titles.length ? titles.join(" and ") : Array.isArray(c.input.slides) ? `slide${c.input.slides.length > 1 ? "s" : ""} ${(c.input.slides as number[]).join(" and ")}` : "the slide";
+      return `Removed ${what}.${Number.isFinite(left) ? ` The video now has ${left} slide${left === 1 ? "" : "s"}.` : ""}`;
+    }
+    case "move_slide":
+    case "swap_slides": {
+      const order = ((r.order as string[] | undefined) ?? []).map((t, i) => `${i + 1}. ${t}`).join(" · ");
+      const what = c.name === "swap_slides" ? `Swapped slides ${(r.swapped as number[])[0]} and ${(r.swapped as number[])[1]}.` : `Moved “${String(r.moved)}” from slide ${r.from} to slide ${r.to}.`;
+      return order ? `${what} New order: ${order}` : what;
+    }
     default:
       return "Done. What would you like to change next?";
   }
@@ -357,7 +503,10 @@ export async function composeReply(turn: TurnState): Promise<{ content: string; 
     const why = failed[failed.length - 1].error ?? "";
     return { content: `I couldn't do that yet: ${why.replace(/\s*Do not repeat it\.?/, "")}`.trim(), meta: { suggestions: defaultSuggestions(p).slice(0, 3) } };
   }
-  const content = cleanReply(turn.reply, turn.message) ?? templateReply(done[done.length - 1], p);
+  // slide removal / reordering: the reply states exactly what changed (from the action's result), never the model's guess
+  const last = done[done.length - 1];
+  const factual = STRUCTURAL.has(last.name);
+  const content = (factual ? null : cleanReply(turn.reply, turn.message)) ?? (factual ? done.filter((c) => STRUCTURAL.has(c.name)).map((c) => templateReply(c, p)).join("\n") : templateReply(last, p));
   return { content, meta: { suggestions, ...(reasoning ? { reasoning } : {}), tools: done.map((c) => c.name) } };
 }
 

@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTheme } from "next-themes";
 import { formatDistanceToNowStrict } from "date-fns";
-import { ChevronDown, Clapperboard, Cpu, FolderOpen, Keyboard, Moon, MoreHorizontal, Plus, Search, Sun, Trash2 } from "lucide-react";
+import { ChevronDown, Clapperboard, Cpu, FolderOpen, House, Keyboard, LogOut, Moon, MoreHorizontal, Plus, Search, Sun, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuShortcut, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -9,6 +9,7 @@ import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, 
 import { api, type LlmStatus, type Registry } from "@/lib/api";
 import { useStudio } from "@/hooks/use-studio";
 import type { ProjectSummary } from "@backend/lib/types";
+import type { StartOptions } from "@backend/lib/start-options";
 import { SLOT_CATEGORY } from "@backend/runtime/types";
 import { LibraryPanel, type LibraryCategory } from "./library-panel";
 import { PreviewPanel } from "./preview-panel";
@@ -36,7 +37,23 @@ function initialChatOpen() {
   return typeof window === "undefined" || window.innerWidth >= 1100;
 }
 
-export function Studio() {
+export function Studio({
+  initialPanel = null,
+  onHome,
+  onSignOut,
+  startWith = null,
+  onStarted,
+}: {
+  /** side panel open on arrival (the home page's "Explore the library" opens the library) */
+  initialPanel?: PanelId | null;
+  /** back to the home page (shown in the ⋯ menu when given) */
+  onHome?: () => void;
+  onSignOut?: () => void;
+  /** a video to start on arrival (from the home page's quick start): a prompt, or slides / images to animate */
+  startWith?: { prompt: string; options?: StartOptions; files?: File[] } | null;
+  /** the hand-off was picked up (so a refresh or Back doesn't start it twice) */
+  onStarted?: () => void;
+} = {}) {
   const studio = useStudio();
   const [registry, setRegistry] = useState<Registry | null>(null);
   const [llm, setLlm] = useState<LlmStatus | null>(null);
@@ -47,7 +64,7 @@ export function Studio() {
   const [toDelete, setToDelete] = useState<{ id: string; title: string } | null>(null);
   const { resolvedTheme, setTheme } = useTheme();
   // the side panel the tool rail opened (one at a time), the library's open category, and the chat column
-  const [panel, setPanel] = useState<PanelId | null>(null);
+  const [panel, setPanel] = useState<PanelId | null>(initialPanel);
   const [libraryCategory, setLibraryCategory] = useState<LibraryCategory>(null);
   const [chatOpen, setChatOpenState] = useState(initialChatOpen);
   const setChatOpen = (open: boolean) => {
@@ -58,6 +75,25 @@ export function Studio() {
       /* storage blocked: remembered for this visit only */
     }
   };
+
+  // The chat appears once a video is started (or opened): the start screen alone is the prompt form in the middle.
+  // Starting one brings the chat in open, so the user sees the director planning it.
+  // start the video handed over by the home page, once
+  const handedOff = useRef(false);
+  useEffect(() => {
+    if (!startWith || handedOff.current) return;
+    handedOff.current = true;
+    onStarted?.();
+    if (startWith.files?.length) void studio.upload(startWith.files, startWith.prompt || undefined);
+    else if (startWith.prompt.trim()) void studio.start(startWith.prompt.trim(), startWith.options);
+  }, [startWith, studio, onStarted]);
+
+  const started = !!studio.project || !!studio.busy;
+  const [wasStarted, setWasStarted] = useState(started);
+  if (started !== wasStarted) {
+    setWasStarted(started);
+    if (started) setChatOpenState(true);
+  }
 
   useEffect(() => {
     api.registry().then(setRegistry).catch((e) => toast.error(`Could not load component library: ${e.message}`));
@@ -278,6 +314,17 @@ export function Studio() {
               <DropdownMenuItem onSelect={() => setShortcutsOpen(true)}>
                 <Keyboard /> Keyboard shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
               </DropdownMenuItem>
+              {(onHome || onSignOut) && <DropdownMenuSeparator />}
+              {onHome && (
+                <DropdownMenuItem onSelect={onHome}>
+                  <House /> Back to home
+                </DropdownMenuItem>
+              )}
+              {onSignOut && (
+                <DropdownMenuItem onSelect={onSignOut}>
+                  <LogOut /> Sign out
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -293,13 +340,14 @@ export function Studio() {
         <main className="min-w-0 flex-1">
           {studio.loading ? <div className="pm-shimmer h-full" /> : <PreviewPanel studio={studio} registry={registry} recent={recent} onOpenPanel={setPanel} />}
         </main>
-        {chatOpen ? (
-          <div className="w-[min(340px,85vw)] min-w-0 shrink-0 border-l xl:w-[380px]">
-            <ChatPanel studio={studio} llmOnline={llm?.online ?? null} llmProvider={llm?.provider ?? "local"} onFold={() => setChatOpen(false)} />
-          </div>
-        ) : (
-          <ChatFolded studio={studio} onOpen={() => setChatOpen(true)} />
-        )}
+        {started &&
+          (chatOpen ? (
+            <div className="w-[min(340px,85vw)] min-w-0 shrink-0 border-l xl:w-[380px]">
+              <ChatPanel studio={studio} llmOnline={llm?.online ?? null} llmProvider={llm?.provider ?? "local"} onFold={() => setChatOpen(false)} />
+            </div>
+          ) : (
+            <ChatFolded studio={studio} onOpen={() => setChatOpen(true)} />
+          ))}
       </div>
 
       <CommandPalette

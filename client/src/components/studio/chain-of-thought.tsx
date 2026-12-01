@@ -50,6 +50,17 @@ function toolTitle(name: string, args: unknown, running: boolean) {
     }
     case "split_slide":
       return `${v("Splitting", "Split")} slide${slide(args)}`;
+    case "delete_slide": {
+      const list = arg(args, "slides");
+      const nums = Array.isArray(list) ? list.join(" and ") : "";
+      return `${v("Removing", "Removed")} slide${Array.isArray(list) && list.length > 1 ? "s" : ""}${nums ? ` ${nums}` : ""}`;
+    }
+    case "move_slide":
+      return `${v("Moving", "Moved")} slide${slide(args)}`;
+    case "swap_slides": {
+      const list = arg(args, "slides");
+      return `${v("Swapping", "Swapped")} slides${Array.isArray(list) ? ` ${list.join(" and ")}` : ""}`;
+    }
     case "answer_question":
       return v("Answering", "Answered");
     case "ask_user":

@@ -198,6 +198,34 @@ export async function insertSlideAfter(projectId: string, afterIndex: number, br
   });
 }
 
+/** Remove one slide and close the gap (later slides move up by one). */
+export async function deleteSlideAt(projectId: string, index: number) {
+  await tx(async (db) => {
+    const n = await exec(`DELETE FROM slides WHERE project_id = $1 AND idx = $2`, [projectId, index], db);
+    if (!n) throw new Error("slide not found");
+    // two-step shift keeps UNIQUE(project_id, idx) satisfied
+    await exec(`UPDATE slides SET idx = -(idx - 1) - 1 WHERE project_id = $1 AND idx > $2`, [projectId, index], db);
+    await exec(`UPDATE slides SET idx = -(idx + 1) WHERE project_id = $1 AND idx < 0`, [projectId], db);
+    await touch(projectId, db);
+  });
+}
+
+/** Move the slide at `from` so it ends up at position `to` (0-based); the slides in between shift by one. */
+export async function moveSlideTo(projectId: string, from: number, to: number) {
+  if (from === to) return;
+  await tx(async (db) => {
+    // park the moving slide, shift the range between, then drop it into place (UNIQUE(project_id, idx) holds throughout)
+    const PARK = -1_000_000;
+    const n = await exec(`UPDATE slides SET idx = $3 WHERE project_id = $1 AND idx = $2`, [projectId, from, PARK], db);
+    if (!n) throw new Error("slide not found");
+    const [lo, hi, step] = from < to ? [from + 1, to, -1] : [to, from - 1, 1];
+    await exec(`UPDATE slides SET idx = -(idx + $4) - 1 WHERE project_id = $1 AND idx BETWEEN $2 AND $3`, [projectId, lo, hi, step], db);
+    await exec(`UPDATE slides SET idx = -(idx + 1) WHERE project_id = $1 AND idx < 0 AND idx <> $2`, [projectId, PARK], db);
+    await exec(`UPDATE slides SET idx = $3 WHERE project_id = $1 AND idx = $2`, [projectId, PARK, to], db);
+    await touch(projectId, db);
+  });
+}
+
 /** Persist content edits the user asked for (e.g. "add text … to the slide") so later redesigns keep them. */
 export async function updateSlideBrief(projectId: string, index: number, brief: SlideBrief) {
   await exec(`UPDATE slides SET brief = $1, updated_at = now() WHERE project_id = $2 AND idx = $3`, [json(brief), projectId, index]);

@@ -2,10 +2,11 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { animate, stagger, utils, type AnimationParams } from "animejs";
-import { ArrowDown, ArrowRight, Captions, Check, FileCode2, Film, Layers, MessageSquareText, Mic, Play, Sparkles, Wand2 } from "lucide-react";
+import { ArrowDown, ArrowRight, Captions, Check, FileCode2, Film, Layers, Menu, MessageSquareText, Mic, Play, Sparkles, Wand2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { hasSession, ROUTES } from "@/lib/auth";
 import { createScene } from "./scene";
 import { CHAPTER_COUNT, StudioDemo } from "./studio-demo";
 
@@ -272,28 +273,7 @@ export function LandingPage() {
 
       {/* layer 2: the story */}
       <div className="relative z-[2]">
-        <header className="fixed inset-x-0 top-0 z-50">
-          <nav className="mx-auto mt-3 flex max-w-6xl items-center gap-3 rounded-2xl border border-white/10 bg-background/40 px-4 py-2.5 backdrop-blur-xl" aria-label="Landing">
-            <span className="flex size-8 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-lg shadow-primary/40">
-              <Film className="size-4" />
-            </span>
-            <span className="font-semibold tracking-tight">Prompt Motion</span>
-            <div className="ml-6 hidden items-center gap-1 text-sm text-muted-foreground md:flex">
-              {[
-                ["story", "How it works"],
-                ["engines", "Motion engines"],
-                ["stats", "Why"],
-              ].map(([id, label]) => (
-                <button key={id} onClick={() => scrollTo(id)} className="rounded-md px-3 py-1.5 transition-colors hover:bg-white/5 hover:text-foreground">
-                  {label}
-                </button>
-              ))}
-            </div>
-            <Button size="sm" className="ml-auto" onClick={() => scrollTo("start")}>
-              Get started <ArrowRight />
-            </Button>
-          </nav>
-        </header>
+        <LandingNav scrollTo={scrollTo} />
 
         {/* hero */}
         <section className="lp-hero relative flex min-h-[100svh] items-center px-5 pt-24 pb-16 sm:px-8">
@@ -444,8 +424,11 @@ export function LandingPage() {
             </h2>
             <p className="relative mx-auto mt-4 max-w-md text-muted-foreground">One sentence is enough. The first slide is ready before your coffee is.</p>
             <div className="relative mt-8 flex flex-wrap justify-center gap-3">
-              <Button size="lg" className="h-12 px-7 text-base shadow-xl shadow-primary/30">
-                <Sparkles /> Start creating
+              <Button asChild size="lg" className="h-12 px-7 text-base shadow-xl shadow-primary/30">
+                {/* the app sits behind sign-in: new visitors create an account first */}
+                <a href={hasSession() ? ROUTES.app : ROUTES.signup}>
+                  <Sparkles /> Start creating
+                </a>
               </Button>
               <Button size="lg" variant="outline" className="h-12 border-white/15 bg-white/5 px-7 text-base" onClick={() => window.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" })}>
                 Replay the story
@@ -470,6 +453,178 @@ export function LandingPage() {
 }
 
 /** Letters wrapped for the 3D entrance, words kept together so lines break between words only. */
+const NAV_LINKS = [
+  ["story", "How it works"],
+  ["engines", "Motion engines"],
+  ["stats", "Why"],
+] as const;
+
+/**
+ * Floating navbar: compact once the page scrolls, highlights the section in view with a sliding pill, shows reading
+ * progress along its bottom edge, and folds its links into a menu on small screens.
+ */
+function LandingNav({ scrollTo }: { scrollTo: (id: string) => void }) {
+  const [scrolled, setScrolled] = useState(false);
+  const [active, setActive] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const [pill, setPill] = useState<{ left: number; width: number } | null>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
+  const linksRef = useRef<HTMLDivElement>(null);
+  // signed in on this browser: one "Open app" button instead of Sign in / Get started
+  const [signedIn] = useState(hasSession);
+
+  // one rAF-throttled scroll listener: compact state, section in view and progress
+  useEffect(() => {
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const y = window.scrollY;
+      setScrolled(y > 24);
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      if (progressRef.current) progressRef.current.style.transform = `scaleX(${max > 0 ? Math.min(1, y / max) : 0})`;
+      const line = window.innerHeight * 0.4;
+      let current: string | null = null;
+      for (const [id] of NAV_LINKS) {
+        const el = document.getElementById(id);
+        if (el && el.getBoundingClientRect().top <= line && el.getBoundingClientRect().bottom > line) current = id;
+      }
+      setActive(current);
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, []);
+
+  // the sliding pill follows the active link
+  useLayoutEffect(() => {
+    const btn = active ? linksRef.current?.querySelector<HTMLElement>(`[data-nav="${active}"]`) : null;
+    setPill(btn ? { left: btn.offsetLeft, width: btn.offsetWidth } : null);
+  }, [active, scrolled]);
+
+  // the mobile menu closes on Escape and when the screen widens
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onMq = () => mq.matches && setOpen(false);
+    window.addEventListener("keydown", onKey);
+    mq.addEventListener("change", onMq);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      mq.removeEventListener("change", onMq);
+    };
+  }, [open]);
+
+  const go = (id: string) => {
+    setOpen(false);
+    scrollTo(id);
+  };
+  const ring = "focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
+
+  return (
+    <header className="fixed inset-x-0 top-0 z-50 px-3">
+      <nav
+        aria-label="Landing"
+        className={cn(
+          "relative mx-auto mt-3 overflow-hidden rounded-2xl border backdrop-blur-xl transition-[max-width,background-color,border-color,box-shadow,padding] duration-300 ease-out motion-reduce:transition-none",
+          scrolled ? "max-w-3xl border-white/12 bg-background/75 shadow-2xl shadow-black/40" : "max-w-6xl border-white/8 bg-background/30",
+        )}
+      >
+        <div className={cn("flex items-center gap-2 px-3 transition-[padding] duration-300 motion-reduce:transition-none", scrolled ? "py-1.5" : "py-2.5")}>
+          <button
+            onClick={() => window.scrollTo({ top: 0, behavior: reducedMotion() ? "auto" : "smooth" })}
+            className={cn("flex shrink-0 items-center gap-2 rounded-lg pr-1", ring)}
+            aria-label="Prompt Motion — back to top"
+          >
+            <span className={cn("flex items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-lg shadow-primary/40 transition-all duration-300", scrolled ? "size-7" : "size-8")}>
+              <Film className="size-4" />
+            </span>
+            <span className="font-semibold tracking-tight">Prompt Motion</span>
+          </button>
+
+          <div ref={linksRef} className="relative mx-auto hidden items-center text-sm md:flex">
+            <span
+              aria-hidden
+              className={cn("absolute inset-y-0 rounded-lg bg-white/10 transition-all duration-300 ease-out motion-reduce:transition-none", pill ? "opacity-100" : "opacity-0")}
+              style={pill ? { left: pill.left, width: pill.width } : undefined}
+            />
+            {NAV_LINKS.map(([id, label]) => (
+              <button
+                key={id}
+                data-nav={id}
+                onClick={() => go(id)}
+                aria-current={active === id ? "true" : undefined}
+                className={cn("relative rounded-lg px-3 py-1.5 transition-colors", ring, active === id ? "text-foreground" : "text-muted-foreground hover:text-foreground")}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="ml-auto flex shrink-0 items-center gap-1 md:ml-0">
+            {!signedIn && (
+              <Button asChild variant="ghost" size="sm" className={cn("hidden text-muted-foreground hover:bg-white/5 hover:text-foreground sm:inline-flex", scrolled && "h-8")}>
+                <a href={ROUTES.login}>Sign in</a>
+              </Button>
+            )}
+            <Button asChild size="sm" className={cn("shadow-lg shadow-primary/30", scrolled && "h-8")}>
+              <a href={signedIn ? ROUTES.app : ROUTES.signup}>
+                {signedIn ? "Open app" : "Get started"} <ArrowRight />
+              </a>
+            </Button>
+          </div>
+          <button
+            onClick={() => setOpen((o) => !o)}
+            aria-expanded={open}
+            aria-controls="lp-mobile-menu"
+            aria-label={open ? "Close menu" : "Open menu"}
+            className={cn("flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground md:hidden", ring)}
+          >
+            {open ? <X className="size-4" /> : <Menu className="size-4" />}
+          </button>
+        </div>
+
+        {/* mobile links */}
+        <div id="lp-mobile-menu" hidden={!open} className="border-t border-white/10 p-2 md:hidden">
+          {NAV_LINKS.map(([id, label]) => (
+            <button
+              key={id}
+              onClick={() => go(id)}
+              aria-current={active === id ? "true" : undefined}
+              className={cn("flex w-full items-center justify-between rounded-lg px-3 py-2.5 text-left text-sm transition-colors", ring, active === id ? "bg-white/10 text-foreground" : "text-muted-foreground hover:bg-white/5 hover:text-foreground")}
+            >
+              {label}
+              <ArrowRight className="size-3.5 opacity-50" />
+            </button>
+          ))}
+          {!signedIn && (
+            <a
+              href={ROUTES.login}
+              className={cn("mt-1 flex w-full items-center justify-between rounded-lg border-t border-white/10 px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground sm:hidden", ring)}
+            >
+              Sign in
+              <ArrowRight className="size-3.5 opacity-50" />
+            </a>
+          )}
+        </div>
+
+        {/* reading progress */}
+        <div aria-hidden className="absolute inset-x-0 bottom-0 h-px bg-white/5">
+          <div ref={progressRef} className="h-full origin-left bg-gradient-to-r from-primary via-violet-400 to-cyan-400" style={{ transform: "scaleX(0)" }} />
+        </div>
+      </nav>
+    </header>
+  );
+}
+
 function SplitWords({ text, gradient = false }: { text: string; gradient?: boolean }) {
   // a gradient can't be clipped through letters that animate in 3D, so each letter carries its slice of it
   const total = text.length;

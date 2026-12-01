@@ -3,6 +3,7 @@ import type { StartOptions } from "@backend/lib/start-options";
 import type { VoiceSettings } from "@backend/lib/voice/voices";
 import type { ComponentMeta, FrameworkInfo, Primitive } from "@backend/runtime/registry";
 import type { Theme } from "@backend/runtime/themes";
+import { claimProject, ownedProjectIds, projectIdsOfAnyAccount } from "@/lib/auth";
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -94,14 +95,34 @@ export const api = {
     request("/api/llm/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<LlmSettings>),
   validateLlmKey: (body: { provider: Exclude<LlmProvider, "local">; apiKey?: string; model?: string }) =>
     post("/api/llm/validate", body).then(json<{ ok: boolean; error: string | null; reachable: boolean; model: string }>),
-  projects: () => request("/api/projects", { cache: "no-store" }).then(json<{ data: ProjectSummary[] }>),
+  /** the signed-in user's projects only (ownership is recorded client-side until SSO — see lib/auth.ts) */
+  projects: () =>
+    request("/api/projects", { cache: "no-store" })
+      .then(json<{ data: ProjectSummary[] }>)
+      .then((r) => {
+        const mine = ownedProjectIds();
+        return { ...r, data: r.data.filter((p) => mine.has(p.id)) };
+      }),
+  /** videos made before accounts existed (linked to no account): the signed-in user can add them to theirs */
+  unclaimedProjects: () =>
+    request("/api/projects", { cache: "no-store" })
+      .then(json<{ data: ProjectSummary[] }>)
+      .then((r) => {
+        const taken = projectIdsOfAnyAccount();
+        return r.data.filter((p) => !taken.has(p.id));
+      }),
   project: (id: string) => request(`/api/projects/${id}`, { cache: "no-store" }).then(json<Project>),
-  create: (prompt: string, options?: StartOptions) => post("/api/projects", { prompt, options }).then(json<Project>),
+  create: (prompt: string, options?: StartOptions) =>
+    post("/api/projects", { prompt, options })
+      .then(json<Project>)
+      .then((p) => (claimProject(p.id), p)),
   upload: (files: File[], instructions?: string) => {
     const fd = new FormData();
     files.forEach((f) => fd.append("files", f));
     if (instructions) fd.append("instructions", instructions);
-    return request("/api/uploads", { method: "POST", body: fd }).then(json<Project>);
+    return request("/api/uploads", { method: "POST", body: fd })
+      .then(json<Project>)
+      .then((p) => (claimProject(p.id), p));
   },
   /** attach images / video clips to a project (the agent places them on slides) */
   attachMedia: (id: string, files: File[]) => {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Clapperboard, Film, SunDim, Loader2, Sparkles, Upload, Clock, Monitor, Tablet, Smartphone, RotateCw, GraduationCap, Lightbulb, Rocket, ChartColumn, Pencil, Mic, type LucideIcon } from "lucide-react";
+import { Clapperboard, Film, SunDim, Loader2, Sparkles, Upload, Clock, Monitor, Tablet, Smartphone, RotateCw, GraduationCap, Lightbulb, Rocket, ChartColumn, Pencil, Mic, FileText, Plus, X, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -451,9 +451,30 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
   const [category, setCategory] = useState<ExampleCategory>("School");
   const [drag, setDrag] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  // slides / images wait here until the user presses the button (nothing uploads or runs on drop)
+  const [files, setFiles] = useState<File[]>([]);
+  const addFiles = (list: File[]) => {
+    if (!list.length) return;
+    setFiles((cur) => {
+      const key = (f: File) => `${f.name}:${f.size}`;
+      const have = new Set(cur.map(key));
+      return [...cur, ...list.filter((f) => !have.has(key(f)))].slice(0, 20);
+    });
+    requestAnimationFrame(() => document.getElementById("landing-prompt")?.focus());
+  };
   const busy = !!studio.busy;
   const template = getTemplate(opts.template);
-  const submit = () => prompt.trim().length >= 3 && studio.start(prompt.trim(), hasStartOptions(opts) ? opts : undefined);
+  const submit = () => {
+    if (busy) return;
+    // with files: animate them, the text (optional) says what the video should say or show
+    if (files.length) {
+      studio.upload(files, prompt.trim() || undefined);
+      setFiles([]);
+      return;
+    }
+    if (prompt.trim().length >= 3) studio.start(prompt.trim(), hasStartOptions(opts) ? opts : undefined);
+  };
+  const canSubmit = !busy && (files.length > 0 || prompt.trim().length >= 3);
   // picking a template fills in its audience / length / mood; picking it again clears them (the language stays)
   const pickTemplate = (id: TemplateId) => setOpts((o) => (o.template === id ? { language: o.language } : withTemplate(id, { language: o.language })));
   const set = (patch: StartOptions) => setOpts((o) => ({ ...o, ...patch }));
@@ -510,7 +531,11 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
               onKeyDown={(e) => {
                 if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) submit();
               }}
-              placeholder={template?.placeholder ?? "Describe the video: topic, audience, number of slides, key facts…"}
+              placeholder={
+                files.length
+                  ? `Optional: what should the video say or show with ${files.length > 1 ? "these files" : "this file"}?`
+                  : (template?.placeholder ?? "Describe the video: topic, audience, number of slides, key facts…")
+              }
               className="min-h-28 resize-none text-sm"
               disabled={busy}
             />
@@ -543,36 +568,40 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
               <span className="min-w-0 text-[11px] leading-snug text-muted-foreground" title={hasStartOptions(opts) ? startOptionsLabel(opts) : undefined}>
                 {hasStartOptions(opts) ? startOptionsLabel(opts) : "Ctrl/⌘ + Enter"}
               </span>
-              <Button onClick={submit} disabled={busy || prompt.trim().length < 3} title="Ctrl/⌘ + Enter">
-                {busy ? <Loader2 className="animate-spin" /> : <Sparkles />} Plan my video
+              <Button onClick={submit} disabled={!canSubmit} title="Ctrl/⌘ + Enter">
+                {busy ? <Loader2 className="animate-spin" /> : files.length ? <Upload /> : <Sparkles />} {files.length ? `Animate my file${files.length > 1 ? "s" : ""}` : "Plan my video"}
               </Button>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => fileRef.current?.click()}
+          <div
             onDragOver={(e) => {
               e.preventDefault();
               setDrag(true);
             }}
-            onDragLeave={() => setDrag(false)}
+            onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDrag(false)}
             onDrop={(e) => {
               e.preventDefault();
               setDrag(false);
-              const files = Array.from(e.dataTransfer.files);
-              if (files.length) studio.upload(files);
+              if (!busy) addFiles(Array.from(e.dataTransfer.files));
             }}
-            disabled={busy}
-            className={cn(
-              "flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed bg-card/40 p-4 text-center transition-colors hover:border-primary/50 hover:bg-card/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60 md:col-span-2",
-              drag && "border-primary bg-primary/10",
-            )}
+            className={cn("flex min-h-48 flex-col rounded-xl border border-dashed bg-card/40 transition-colors md:col-span-2", drag && "border-primary bg-primary/10", busy && "opacity-60")}
           >
-            <Upload className="size-6 text-primary" />
-            <span className="text-sm font-medium">Animate your slides</span>
-            <span className="text-[11px] text-muted-foreground">Drop .pptx, .pdf, .md / .txt or slide images</span>
-          </button>
+            {files.length ? (
+              <AttachedFiles files={files} onRemove={(f) => setFiles((cur) => cur.filter((x) => x !== f))} onAdd={() => fileRef.current?.click()} onClear={() => setFiles([])} disabled={busy} />
+            ) : (
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                disabled={busy}
+                className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl p-4 text-center transition-colors hover:bg-card/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              >
+                <Upload className="size-6 text-primary" />
+                <span className="text-sm font-medium">Animate your slides</span>
+                <span className="text-[11px] text-muted-foreground">Drop .pptx, .pdf, .md / .txt or slide images</span>
+              </button>
+            )}
+          </div>
           <input
             ref={fileRef}
             type="file"
@@ -580,8 +609,7 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
             hidden
             accept=".pptx,.pdf,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.gif,.svg"
             onChange={(e) => {
-              const files = Array.from(e.target.files ?? []);
-              if (files.length) studio.upload(files);
+              addFiles(Array.from(e.target.files ?? []));
               e.target.value = "";
             }}
           />
@@ -659,4 +687,69 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
       </div>
     </ScrollArea>
   );
+}
+
+/** Files picked on the start screen, waiting for the user to press "Animate my files". */
+function AttachedFiles({ files, onRemove, onAdd, onClear, disabled }: { files: File[]; onRemove: (f: File) => void; onAdd: () => void; onClear: () => void; disabled: boolean }) {
+  return (
+    <div className="flex flex-1 flex-col gap-2 p-3">
+      <div className="flex items-center gap-2 text-xs">
+        <Upload className="size-3.5 text-primary" />
+        <span className="font-medium">
+          {files.length} file{files.length > 1 ? "s" : ""} ready
+        </span>
+        <button type="button" onClick={onClear} disabled={disabled} className="ml-auto text-muted-foreground hover:text-foreground focus-visible:underline focus-visible:outline-none">
+          Clear
+        </button>
+      </div>
+      <ul className="grid max-h-56 grid-cols-3 gap-2 overflow-y-auto">
+        {files.map((f) => (
+          <li key={`${f.name}:${f.size}`} className="group relative aspect-square overflow-hidden rounded-lg border bg-muted" title={f.name}>
+            {f.type.startsWith("image/") ? (
+              <ImageThumb file={f} />
+            ) : (
+              <span className="flex size-full flex-col items-center justify-center gap-1 p-1 text-center">
+                <FileText className="size-5 text-muted-foreground" />
+                <span className="line-clamp-2 text-[9px] break-all text-muted-foreground">{f.name}</span>
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => onRemove(f)}
+              disabled={disabled}
+              aria-label={`Remove ${f.name}`}
+              className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-black/70 text-white opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-none"
+            >
+              <X className="size-3" />
+            </button>
+          </li>
+        ))}
+        <li>
+          <button
+            type="button"
+            onClick={onAdd}
+            disabled={disabled || files.length >= 20}
+            aria-label="Add more files"
+            className="flex aspect-square w-full items-center justify-center rounded-lg border border-dashed text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+          >
+            <Plus className="size-4" />
+          </button>
+        </li>
+      </ul>
+      <p className="mt-auto text-[11px] leading-snug text-muted-foreground">Nothing is sent yet. Add a note on the left if you like, then press “Animate my file{files.length > 1 ? "s" : ""}”.</p>
+    </div>
+  );
+}
+
+/** A picked image, read as a data URL (nothing to free afterwards). */
+function ImageThumb({ file }: { file: File }) {
+  const [src, setSrc] = useState<string | null>(null);
+  useEffect(() => {
+    const r = new FileReader();
+    r.onload = () => setSrc(typeof r.result === "string" ? r.result : null);
+    r.readAsDataURL(file);
+    return () => r.abort();
+  }, [file]);
+  // eslint-disable-next-line @next/next/no-img-element
+  return src ? <img src={src} alt={file.name} className="size-full object-cover" /> : <span className="pm-shimmer block size-full" />;
 }
