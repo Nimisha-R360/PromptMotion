@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { apiError, sse, tryLock, unlock } from "@/lib/api";
+import { apiError, sse } from "@/lib/api";
+import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
 import { runAgentTurn } from "@agents/director";
 import { ActionError } from "@agents/actions";
@@ -28,7 +29,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!project) return apiError(404, "not_found", "Project not found");
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
-  if (!tryLock(id)) return apiError(409, "busy", "The agent is already working on this project");
+  // one running job per project (durable, across server instances); the work survives a dropped stream
+  const job = await startJob(id, "agent", "Understanding your request…");
+  if (!job) return apiError(409, "busy", "The agent is already working on this project");
   const { message } = parsed.data;
   const slide = parsed.data.slide ?? project.currentIndex;
 
@@ -36,16 +39,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const started = Date.now();
     const beat = setInterval(() => send("progress", { tokens: 0, elapsed: Math.round((Date.now() - started) / 1000) }), 2000);
     try {
-      const media = parsed.data.media ?? [];
-      const messageId = parsed.data.record !== false ? await addMessage(id, "user", "text", message, { index: slide, ...(media.length ? { media } : {}) }) : null;
-      const res = await runAgentTurn(id, message, slide, {
-        status: (phase, text) => {
-          setActivity({ projectId: id, phase, label: text });
-          send("status", { phase, text });
-        },
-        tool: (name, args) => send("tool", { name, args }),
-      }, media, messageId);
-      send("done", { ...(await getProject(id)), agent: res });
+      await job.run(async () => {
+        const media = parsed.data.media ?? [];
+        const messageId = parsed.data.record !== false ? await addMessage(id, "user", "text", message, { index: slide, ...(media.length ? { media } : {}) }) : null;
+        const res = await runAgentTurn(id, message, slide, {
+          status: (phase, text) => {
+            setActivity({ projectId: id, phase, label: text });
+            job.setLabel(text);
+            send("status", { phase, text });
+          },
+          tool: (name, args) => send("tool", { name, args }),
+        }, media, messageId);
+        send("done", { ...(await getProject(id)), agent: res });
+      });
     } catch (e) {
       if (e instanceof ActionError) {
         await addMessage(id, "assistant", "text", e.message);
@@ -54,7 +60,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     } finally {
       clearInterval(beat);
       setActivity(null);
-      unlock(id);
     }
   });
 }

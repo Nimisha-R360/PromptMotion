@@ -1,4 +1,6 @@
 import "server-only";
+import { CancelledError } from "@agents/cancel";
+import { dataBlock, neutralise, sanitize } from "@agents/injection";
 import { chatJson, LlmUnavailableError } from "@agents/llm";
 import { THEMES, isLightTheme } from "@backend/runtime/themes";
 import { LAYOUTS, SLOT_CATEGORY, STYLES, type Framework, type Layout, type SlideSpec, type Slot } from "@backend/runtime/types";
@@ -11,7 +13,7 @@ import type { DesignerMemory } from "@agents/memory/context";
 
 /** The user's remembered preferences and rules (agent memory), as prompt lines. */
 const memoryLines = (memory?: DesignerMemory) =>
-  memory?.notes.length ? [`\nUSER PREFERENCES (remembered from this project — follow them unless the request or feedback now says otherwise):`, ...memory.notes.map((n) => `- ${n}`)] : [];
+  memory?.notes.length ? [`\nUSER PREFERENCES (remembered from this project — follow them unless the request or feedback now says otherwise):`, ...memory.notes.map((n) => sanitize(n)).filter(Boolean).map((n) => `- ${n}`)] : [];
 
 export type Progress = (info: { tokens: number; stage: string }) => void;
 
@@ -41,9 +43,9 @@ export async function generateOutline(project: Project, feedback: string | undef
     (t) => (t.id !== "mono" || /\b(mono|monochrome|black and white|black & white|minimal|grayscale)\b/i.test(project.prompt)) && (!isLightTheme(t) || wantsLight),
   ).map((t) => t.id);
   const user = [
-    `VIDEO REQUEST:\n${project.prompt}`,
+    dataBlock("VIDEO REQUEST", project.prompt),
     ...startOptionsBrief(opts, "outline", count),
-    feedback && prev ? `\nCURRENT OUTLINE:\n${prev}\n\nUSER FEEDBACK ON THE OUTLINE: "${feedback}"\nRewrite the outline applying the feedback.` : "",
+    feedback && prev ? `\nCURRENT OUTLINE:\n${neutralise(prev)}\n\n${dataBlock("USER FEEDBACK ON THE OUTLINE", feedback)}\nRewrite the outline applying the feedback.` : "",
     `\nPlan the video as an outline of ${count ? `exactly ${count}` : "3-7"} slides. Slide 1 should be "hero", the last slide "closing".`,
     `Choose layouts that fit each message (stats/chart/big-number for numbers, cards/timeline for features or steps, quote for testimonials).`,
     `"goal" = what the slide must communicate, including the concrete facts/numbers from the request.`,
@@ -80,8 +82,9 @@ export async function generateOutline(project: Project, feedback: string | undef
       usedLlm: true,
     };
   } catch (e) {
+    if (e instanceof CancelledError) throw e; // Stop: no fallback outline
     if (!(e instanceof LlmUnavailableError)) console.error("[outline] LLM failed, using fallback", e);
-    const fb = fallbackOutline(project.prompt, { ...opts, slides: count });
+    const fb = fallbackOutline(sanitize(project.prompt), { ...opts, slides: count });
     placeMediaInOutline(fb.briefs, project.media ?? [], []);
     return { ...fb, usedLlm: false, warning: (e as Error).message };
   }
@@ -244,8 +247,8 @@ export async function generateSlide(project: Project, index: number, feedback: s
   const context = [
     `VIDEO: "${project.title}" — mood: ${project.mood}, theme: ${project.theme}.`,
     ...startOptionsBrief(project.options ?? {}, "slide"),
-    project.prompt ? `ORIGINAL REQUEST:\n${project.prompt}` : `SOURCE: uploaded file ${project.sourceName ?? ""}`,
-    `OUTLINE:\n${project.slides.map((s, i) => `${i + 1}. ${s.brief.title}${i === index ? "   <== THIS SLIDE" : ""}`).join("\n")}`,
+    project.prompt ? dataBlock("ORIGINAL REQUEST", project.prompt) : `SOURCE: uploaded file ${neutralise(project.sourceName ?? "")}`,
+    `OUTLINE:\n${project.slides.map((s, i) => `${i + 1}. ${neutralise(s.brief.title)}${i === index ? "   <== THIS SLIDE" : ""}`).join("\n")}`,
   ].join("\n\n");
 
   const ask: string[] = [];
@@ -255,7 +258,7 @@ export async function generateSlide(project: Project, index: number, feedback: s
     ask.push(
       `Slide ${index + 1} of ${total} comes from the user's upload. CURRENT CONTENT:`,
       JSON.stringify({ ...currentContent, hasImage: !!brief.image }),
-      `The user asked to change the text: "${feedback}". Return the full content with exactly that change applied ` +
+      `The user asked to change the text: "${sanitize(feedback)}". Return the full content with exactly that change applied ` +
         `(put new text where it fits best: short phrases as subtitle, sentences as body, list items as bullets). Keep every other field word for word.`,
       `Then choose the best layout from: ${allowed.join(", ")} and pick animation components for each slot.`,
     );
@@ -314,6 +317,8 @@ export async function generateSlide(project: Project, index: number, feedback: s
         ? `Content: the subtitle is ONE short sentence stating this slide's key fact from the ORIGINAL REQUEST (keep its exact numbers).`
         : `Content: use the exact facts and numbers from the ORIGINAL REQUEST that belong to this slide; do not invent other statistics.`,
     );
+  if (!brief.locked && !editText)
+    ask.push(`Figures: use only numbers that appear in the ORIGINAL REQUEST or this slide's content. Do not invent statistics, percentages or amounts — any other figure is shown to the viewer marked "(example)".`);
   const avoidStyles = [neighbour?.style, prevSpec && feedback ? prevSpec.style : undefined].filter(Boolean);
   if (avoidStyles.length) ask.push(`Use a different "style" than: ${avoidStyles.join(", ")}.`);
   if (avoid.size) ask.push(`Do NOT use these components: ${[...avoid].join(", ")}.`);
@@ -324,7 +329,7 @@ export async function generateSlide(project: Project, index: number, feedback: s
       : { title: prevSpec.title, subtitle: prevSpec.subtitle, body: prevSpec.body, bullets: prevSpec.bullets, items: prevSpec.items, stats: prevSpec.stats };
     ask.push(
       `PREVIOUS DESIGN (rejected): ${JSON.stringify({ layout: prevSpec.layout, style: prevSpec.style, animations: prevSpec.animations, ...prevContent })}`,
-      `USER FEEDBACK: "${feedback}". Redesign the slide so it clearly addresses this feedback.` +
+      `${dataBlock("USER FEEDBACK", feedback)}\nRedesign the slide so it clearly addresses this feedback.` +
         (brief.locked ? "" : " Keep the previous text unless the feedback asks to change it; apply any requested text edits exactly."),
     );
   }
@@ -348,6 +353,7 @@ export async function generateSlide(project: Project, index: number, feedback: s
     // the model ignores "avoid" sometimes — swap offending picks deterministically
     return { spec: enforceAvoid(spec, hardAvoid, project.mood, index), usedLlm: true, brief: newBrief };
   } catch (e) {
+    if (e instanceof CancelledError) throw e; // Stop: no fallback design
     if (!(e instanceof LlmUnavailableError)) console.error("[slide] LLM failed, using fallback", e);
     return { spec: fallbackSlide(brief, index, total, project.mood, [...avoid], allowed, slide.revision, video), usedLlm: false, warning: (e as Error).message };
   }

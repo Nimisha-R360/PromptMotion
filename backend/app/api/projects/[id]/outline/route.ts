@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { apiError, sse, tryLock, unlock } from "@/lib/api";
+import { apiError, sse } from "@/lib/api";
+import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
 import { planOutline } from "@agents/actions";
 import { setActivity } from "@agents/llm";
@@ -19,25 +20,29 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const parsed = Body.safeParse(await req.json().catch(() => ({})));
   if (!parsed.success) return apiError(400, "invalid_body", "Invalid feedback");
   const feedback = parsed.data.feedback || undefined;
-  if (!tryLock(id)) return apiError(409, "busy", "A generation is already running for this project");
+  // one running job per project (durable, across server instances); the work survives a dropped stream
+  const job = await startJob(id, "outline", feedback ? "Revising the outline…" : "Planning the video…");
+  if (!job) return apiError(409, "busy", "A generation is already running for this project");
 
   return sse(async (send) => {
     const started = Date.now();
     const beat = setInterval(() => send("progress", { tokens: 0, elapsed: Math.round((Date.now() - started) / 1000) }), 2000);
     try {
-      if (feedback) await addMessage(id, "user", "text", feedback);
-      await planOutline(id, feedback, {
-        status: (phase, text) => {
-          setActivity({ projectId: id, phase, label: text });
-          send("status", { text, phase });
-        },
-        progress: (tokens) => send("progress", { tokens }),
+      await job.run(async () => {
+        if (feedback) await addMessage(id, "user", "text", feedback);
+        await planOutline(id, feedback, {
+          status: (phase, text) => {
+            setActivity({ projectId: id, phase, label: text });
+            job.setLabel(text);
+            send("status", { text, phase });
+          },
+          progress: (tokens) => send("progress", { tokens }),
+        });
+        send("done", await getProject(id));
       });
-      send("done", await getProject(id));
     } finally {
       clearInterval(beat);
       setActivity(null);
-      unlock(id);
     }
   });
 }

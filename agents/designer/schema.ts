@@ -1,4 +1,5 @@
 import { COMPONENTS, componentsByCategory } from "@backend/runtime/registry";
+import { DATA_RULE } from "@agents/injection";
 import { LAYOUTS, LAYOUT_INFO, SLOT_CATEGORY, STYLES, STYLE_INFO, type Layout, type Slot } from "@backend/runtime/types";
 import { THEMES } from "@backend/runtime/themes";
 import { MOODS } from "@backend/lib/types";
@@ -171,4 +172,5 @@ DESIGN RULES
 - Match components to the mood. Mix engines on a slide, it makes the motion richer.
 - Keep backgrounds subtle for text-heavy slides; bolder backgrounds suit hero/closing slides.
 - Do not repeat the previous slide's title effect, transition or style — every slide should look visibly different.
-- REMOCN COMPONENTS (when the request lists them) are richer React/Remotion effects: use one when it fits the slide well, and always when the user asks for remocn or for exactly that effect.`;
+- REMOCN COMPONENTS (when the request lists them) are richer React/Remotion effects: use one when it fits the slide well, and always when the user asks for remocn or for exactly that effect.
+${DATA_RULE}`;

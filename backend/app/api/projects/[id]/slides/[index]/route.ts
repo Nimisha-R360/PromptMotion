@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedReason } from "@agents/moderation";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { getProject, patchSlideSpec, updateSlideBrief } from "@/lib/data/projects";
@@ -56,6 +57,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   if (parsed.data.card !== undefined) spec = { ...spec, card: parsed.data.card ?? undefined };
   const text = parsed.data.text;
   if (text) {
+    // content safety: words the user types onto a slide (and its voiceover script) are checked like any request
+    const typed = [text.title, text.subtitle, text.body, text.narration, ...(text.bullets ?? []), ...(text.items ?? []).flatMap((it) => [it.heading, it.text]), ...(text.stats ?? []).flatMap((st) => [st.value, st.label])];
+    const blocked = await blockedReason(typed.filter(Boolean).join("\n"), "request");
+    if (blocked) return apiError(422, "content_blocked", blocked);
     // apply to the design and to the slide content, so a later redesign keeps the user's words
     const brief = { ...slide.brief };
     const set = <K extends "title" | "subtitle" | "body" | "bullets" | "items" | "stats">(key: K, value: SlideSpec[K]) => {

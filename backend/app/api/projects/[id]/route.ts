@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { blockedReason } from "@agents/moderation";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { deleteProject, getProject, setVoiceover, updateProject } from "@/lib/data/projects";
@@ -34,6 +35,9 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const { voiceover, ...rest } = parsed.data;
+  // the video's title shows in lists and in the exported page
+  const blocked = await blockedReason(rest.title, "request");
+  if (blocked) return apiError(422, "content_blocked", blocked);
   await updateProject(id, rest as Parameters<typeof updateProject>[1]);
   if (voiceover) {
     const next = await setVoiceover(id, voiceover);

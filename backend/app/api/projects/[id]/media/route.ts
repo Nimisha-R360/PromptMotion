@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { apiError } from "@/lib/api";
 import { getProject } from "@/lib/data/projects";
-import { mediaMime, saveAsset } from "@/lib/assets";
+import { MediaRejectedError, mediaMime, safeMedia, saveAsset } from "@/lib/assets";
 
 export const runtime = "nodejs";
 
@@ -18,8 +18,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (files.reduce((n, f) => n + f.size, 0) > MAX_BYTES) return apiError(413, "too_large", "Attachments are larger than 40 MB");
   const bad = files.find((f) => !mediaMime(f.name));
   if (bad) return apiError(400, "unsupported", `Unsupported file: ${bad.name}. Attach images (.png .jpg .webp .gif .svg) or video clips (.mp4 .webm .mov)`);
+  // check every file's real contents before saving any of them (SVGs come back as PNG)
+  const checked: { data: Buffer; mime: string; name: string }[] = [];
+  for (const f of files) {
+    try {
+      checked.push({ ...(await safeMedia(Buffer.from(await f.arrayBuffer()), mediaMime(f.name)!)), name: f.name });
+    } catch (e) {
+      if (e instanceof MediaRejectedError) return apiError(400, "unsupported", `Unsupported file: ${f.name} (${e.message}).`);
+      throw e;
+    }
+  }
   const refs: string[] = [];
   // sequential: keeps the files in the order they were attached
-  for (const f of files) refs.push(await saveAsset(id, Buffer.from(await f.arrayBuffer()), mediaMime(f.name)!, f.name));
+  for (const f of checked) refs.push(await saveAsset(id, f.data, f.mime, f.name));
   return NextResponse.json({ refs, project: await getProject(id) }, { status: 201 });
 }

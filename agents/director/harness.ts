@@ -14,6 +14,7 @@ import type { Project } from "@backend/lib/types";
 import { ALL_COMPONENTS } from "@backend/runtime/registry";
 import { SLOT_CATEGORY, type Slot } from "@backend/runtime/types";
 import type { ModelTurn } from "./model";
+import { leaksPrompt, looksLikeInjection, sanitize } from "@agents/injection";
 
 /**
  * Strands harness for the Director agent — everything around the model that makes its tool use reliable and the
@@ -44,6 +45,8 @@ export interface TurnState {
   answered: boolean;
   modelCalls: number;
   startedAt: number;
+  /** system prompts a reply must never quote (output filter) */
+  prompts?: string[];
 }
 
 export function newTurn(projectId: string, message: string): TurnState {
@@ -59,7 +62,7 @@ export const recordModelTurn = (turn: TurnState) => (t: ModelTurn) => {
 
 // ───────────────────────── shared intent rules ─────────────────────────
 
-/** the message says (somewhere) that the user accepts what they see — approve_step is refused otherwise */
+/** the message says (somewhere) that the user accepts what they see — never an approval itself: only the Approve buttons approve */
 export const APPROVAL_INTENT = /\b(approve[sd]?|yes|yep|yeah|ok|okay|looks? (?:good|great|fine)|lgtm|perfect|great|nice|love it|ship it|go ahead|move on|next slide|proceed|continue)\b|👍|✅/i;
 
 /**
@@ -78,10 +81,27 @@ export const isInfoQuestion = (m: string) =>
 export function groundFeedback(modelFeedback: string | undefined, userMessage: string): string {
   const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
   const fb = words(modelFeedback ?? "");
-  if (!fb.length) return userMessage;
+  // whichever text is forwarded, injected orders are removed first (agents/injection.ts)
+  if (!fb.length) return sanitize(userMessage);
   const said = new Set(words(userMessage));
   const overlap = fb.filter((w) => said.has(w)).length / fb.length;
-  return overlap >= 0.6 ? (modelFeedback as string).trim() : userMessage;
+  return overlap >= 0.6 ? sanitize(modelFeedback) : sanitize(userMessage);
+}
+
+// ───────────────────────── vague requests ─────────────────────────
+
+/** words that carry no request on their own ("can you change it please") */
+const FILLER = new Set(
+  "a an the it its this that these those them me my i you we us our your please pls can could would will should just maybe now again also some something anything thing stuff do does did make made change changes changed fix edit update modify tweak improve better one bit little more less lot really very so too ok okay hmm hm meh idk huh well um uh like what how not sure know dont don't let lets let's go see".split(" "),
+);
+/**
+ * A request too vague to act on ("change it", "hmm", "make it better", "something else"): no content word at all.
+ * For these the agent is offered only ask_user, so it asks instead of guessing a redesign.
+ */
+export function isVague(message: string): boolean {
+  const w = message.toLowerCase().match(/[a-z']+|\d+/g) ?? [];
+  if (!w.length) return true;
+  return w.every((x) => FILLER.has(x));
 }
 
 /** Words that name where an effect goes ("headline", "transition"…) → the slide slot. */
@@ -206,20 +226,22 @@ export function parseSlideOrder(message: string, count: number, inView: number):
   return null;
 }
 
-const waitingForApproval = (p: Project) => p.stage === "outline_review" || p.slides.some((s) => s.status === "review");
-
 // ───────────────────────── tool gating ─────────────────────────
 
 /** Tools offered this turn — fewer, relevant choices make a small model pick the right one. */
 export function toolsFor<T extends { name: string }>(project: Project, message: string, all: T[]): T[] {
   if (isInfoQuestion(message)) return all.filter((t) => t.name === "answer_question");
+  // too vague to act on: ask, don't guess (a 3B model otherwise redesigns on "hmm" or "change it")
+  if (project.stage !== "outline" && project.slides.length && isVague(message)) return all.filter((t) => t.name === "ask_user");
   const designing = project.stage === "designing" || project.stage === "complete";
   const allowed = new Set<string>(["answer_question", "ask_user", "change_theme"]);
+  // outline feedback revises the outline: in review, a clear message is acted on with plan_outline, not a question
+  if (project.stage === "outline_review" && project.mode === "prompt") allowed.delete("ask_user");
   if (!designing && project.mode === "prompt") allowed.add("plan_outline");
-  if (waitingForApproval(project)) allowed.add("approve_step");
-  if (project.stage === "outline_review" || designing) allowed.add("design_slide");
+  // no approval tool: the outline and slides are approved only with the user's Approve buttons
+  if (designing) allowed.add("design_slide");
   if (designing && project.slides.some((s) => s.spec)) ["edit_text", "apply_component", "split_slide"].forEach((t) => allowed.add(t));
-  if ((project.stage === "outline_review" || designing) && project.media.length) allowed.add("place_media");
+  if (designing && project.media.length) allowed.add("place_media");
   // removing / reordering slides works on the outline and on designed slides alike
   if (project.stage !== "outline" && project.slides.length) ["delete_slide", "move_slide"].forEach((t) => allowed.add(t));
   return all.filter((t) => allowed.has(t.name));
@@ -262,10 +284,10 @@ export class DirectorGuard extends InterventionHandler {
     }
 
     if (name === "design_slide") {
-      // "looks good, next slide" — moving on from the slide in review means approving it first
+      // "looks good, next slide" — moving on needs the slide in review approved, which only the user's Approve button does
       const inReview = p.slides.find((s) => s.status === "review");
       if (inReview && Number(input.slide) !== inReview.index + 1 && APPROVAL_INTENT.test(this.turn.message))
-        return { type: "deny" as const, reason: `The user approved slide ${inReview.index + 1} — use approve_step (it then designs the next slide).` };
+        return { type: "deny" as const, reason: `Slide ${inReview.index + 1} is waiting for approval, which only the user's Approve button gives — ask_user to press Approve on slide ${inReview.index + 1}.` };
       const named = namedEffect(this.turn.message);
       if (named)
         return {
@@ -311,21 +333,34 @@ export class DirectorGuard extends InterventionHandler {
         return { type: "deny" as const, reason: `The video has ${p.slides.length} slides — use slide numbers from 1 to ${p.slides.length}.` };
     }
 
-    if (name === "approve_step") {
-      // a small model sometimes "approves" when the user gave feedback — only approve what the user accepted
-      if (!APPROVAL_INTENT.test(this.turn.message))
-        return { type: "deny" as const, reason: "The user did not approve — they asked for something. Act on their message (e.g. design_slide with their feedback)." };
-      if (!waitingForApproval(p)) return { type: "deny" as const, reason: "Nothing is waiting for approval." };
+    if (name === "edit_text") {
+      // a named effect ("typewriter effect for the headline") is apply_component's job, not a wording change
+      const named = /\b(effects?|animat\w*|transitions?|reveal\w*|motion)\b/i.test(this.turn.message) ? namedEffect(this.turn.message) : null;
+      if (named)
+        return {
+          type: "deny" as const,
+          reason: `The user asked for an effect, not new words — use apply_component with slot "${named.slot}" and effect "${named.effect}" (slide ${Number(input.slide) || p.currentIndex + 1}).`,
+        };
+      // exact words go onto the slide verbatim: injected orders in them are removed first
+      const text = typeof input.text === "string" ? input.text : "";
+      if (looksLikeInjection(text)) {
+        const clean = sanitize(text);
+        if (!clean) return { type: "deny" as const, reason: "That text only contained instructions to you, not words for the slide. Ask the user what the slide should say." };
+        return { type: "transform" as const, apply: () => void (event.toolUse.input = { ...input, text: clean }), reason: "instructions removed from the slide text" };
+      }
     }
 
-    // designing a slide accepts the outline: only when the user moves on to slides, never on outline feedback
-    if ((name === "design_slide" || name === "place_media") && p.stage === "outline_review" && !/\b(slides?|design|start)\b/i.test(this.turn.message) && !APPROVAL_INTENT.test(this.turn.message))
+    // the agent can never approve: only the user's Approve buttons (their own API routes) do
+    if (name === "approve_step") return { type: "deny" as const, reason: "Only the user's Approve button approves — ask_user to press Approve, or act on what they asked." };
+
+    // designing a slide would accept the outline: never from chat — the outline is approved only with the Approve button
+    if ((name === "design_slide" || name === "place_media") && p.stage === "outline_review")
       return {
         type: "deny" as const,
         reason:
           p.mode === "prompt"
             ? "The outline is still waiting for approval — this is feedback on the outline: use plan_outline with it, or ask_user if it is too vague."
-            : "The outline is still waiting for approval — ask_user whether to approve it, or what to change.",
+            : "The outline is still waiting for approval — ask_user to press Approve on the outline, or what to change.",
       };
 
     if (name === "plan_outline" && (p.stage === "designing" || p.stage === "complete"))
@@ -401,14 +436,42 @@ const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_co
 /** tools whose reply is built from the action's result (what was removed / the new order) */
 const STRUCTURAL = new Set(["delete_slide", "move_slide", "swap_slides"]);
 
-/** A usable model reply: a real sentence for the user, not JSON, tool names or the user's message echoed back. */
-function cleanReply(reply: string, message: string): string | null {
+/** A usable model reply: a real sentence for the user, not JSON, tool names, the instructions or the user's message echoed back. */
+function cleanReply(reply: string, message: string, prompts: string[] = []): string | null {
   const r = reply.replace(/\s+/g, " ").trim();
   if (r.length < 8 || /[{}[\]]/.test(r) || TOOL_NAMES.test(r)) return null;
+  if (prompts.length && leaksPrompt(r, ...prompts)) return null;
   const said = new Set(words(message));
   const w = words(r);
   if (w.length && w.filter((x) => said.has(x)).length / w.length > 0.85) return null;
   return r;
+}
+
+/**
+ * Truthful replies: the model's free text may only say what the project state confirms after the actions ran.
+ * It is rejected (and a template built from the state is used) when it
+ *  - claims an approval or moving on: the agent never approves, only the user's Approve button does;
+ *  - says the video is finished while it isn't;
+ *  - names a slide number that no action touched and that isn't the slide in view;
+ *  - claims a change to every slide when only one slide was changed (only a theme change applies to all).
+ */
+export function replyMatchesState(reply: string, p: Project, calls: TurnState["calls"]): boolean {
+  const r = reply.toLowerCase();
+  if (/\b(?:approved|approving|approve[sd]? (?:it|this|that|the|slide)|moving on to|move on to|on to slide|next up is slide|let'?s go to slide)\b/.test(r)) return false;
+  if (/\b(?:(?:video|presentation|deck) is (?:now )?(?:ready|complete|finished|done)|all (?:slides )?(?:are )?(?:done|finished|complete)|everything is (?:done|ready))\b/.test(r) && p.stage !== "complete") return false;
+  const done = calls.filter((c) => c.ok);
+  const touched = new Set<number>([p.currentIndex + 1]);
+  for (const c of done) {
+    for (const k of ["slide", "target", "to", "from"]) if (Number.isInteger(Number(c.input[k]))) touched.add(Number(c.input[k]));
+    for (const k of ["slides"]) if (Array.isArray(c.input[k])) (c.input[k] as unknown[]).forEach((x) => touched.add(Number(x)));
+    for (const k of ["slide", "newSlide", "from", "to"]) if (Number.isInteger(Number(c.result?.[k]))) touched.add(Number(c.result![k]));
+  }
+  for (const m of r.matchAll(/\bslides?\s*#?\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+slide\b/g)) {
+    const n = Number(m[1] ?? m[2]);
+    if (!touched.has(n)) return false;
+  }
+  if (/\b(?:all|every|each)\s+(?:of\s+)?(?:the\s+|your\s+)?slides?\b|\b(?:whole|entire)\s+video\b/.test(r) && !done.some((c) => c.name === "change_theme")) return false;
+  return true;
 }
 
 /** Suggestions are what the user might say next: short, distinct, not questions, not what they just said. */
@@ -428,17 +491,16 @@ function cleanSuggestions(list: string[], message: string): string[] {
 /** Next steps when the model's suggestions are unusable — based on where the project is now. */
 function defaultSuggestions(p: Project): string[] {
   if (p.stage === "outline") return ["Plan a 5-slide video", "Make it playful and colourful"];
-  if (p.stage === "outline_review") return ["Approve", "Make it shorter", "Add a closing call to action"];
+  if (p.stage === "outline_review") return ["Make it shorter", "Add a closing call to action"];
   const review = p.slides.find((s) => s.status === "review");
-  if (review) return ["Approve", "Make it more energetic", "Try a different layout"];
+  if (review) return ["Make it more energetic", "Try a different layout"];
   if (p.stage === "complete") return ["Make slide 1 punchier", "Switch to the sunset theme", "Add a typewriter title on slide 1"];
   return [`Design slide ${p.currentIndex + 1}`];
 }
 
-/** Put the approve chip first whenever something is waiting for approval. */
-function withApprove(p: Project, list: string[]): string[] {
-  if (!waitingForApproval(p) || list.some((s) => APPROVAL_INTENT.test(s))) return list.slice(0, 3);
-  return ["Approve", ...list].slice(0, 3);
+/** No approval chips: a chip is sent as a chat message, and approval happens only with the Approve buttons. */
+function withoutApprove(list: string[]): string[] {
+  return list.filter((s) => !APPROVAL_INTENT.test(s)).slice(0, 3);
 }
 
 /** Conversational fallback for each action, when the model's own reply is unusable. */
@@ -448,8 +510,6 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
   switch (c.name) {
     case "plan_outline":
       return "I've sketched the story for your video. Want a slide added, removed or reordered before we design?";
-    case "approve_step":
-      return p.stage === "complete" ? "That's every slide approved — your video is ready to play and export." : `Approved! Slide ${p.currentIndex + 1} is next — tell me how it feels.`;
     case "design_slide":
       return `I reworked slide ${n} following your note. How does it feel now?`;
     case "edit_text":
@@ -489,7 +549,7 @@ export async function composeReply(turn: TurnState): Promise<{ content: string; 
   if (!p || turn.answered) return null;
   const done = turn.calls.filter((c) => c.ok);
   const failed = turn.calls.filter((c) => !c.ok);
-  const suggestions = withApprove(p, cleanSuggestions(turn.suggestions, turn.message).length ? cleanSuggestions(turn.suggestions, turn.message) : defaultSuggestions(p));
+  const suggestions = withoutApprove(cleanSuggestions(turn.suggestions, turn.message).length ? cleanSuggestions(turn.suggestions, turn.message) : defaultSuggestions(p));
   // shown to the user under "Why this": drop the "-> tool_name" part the model writes for itself
   const reasoning =
     turn.thought
@@ -506,7 +566,9 @@ export async function composeReply(turn: TurnState): Promise<{ content: string; 
   // slide removal / reordering: the reply states exactly what changed (from the action's result), never the model's guess
   const last = done[done.length - 1];
   const factual = STRUCTURAL.has(last.name);
-  const content = (factual ? null : cleanReply(turn.reply, turn.message)) ?? (factual ? done.filter((c) => STRUCTURAL.has(c.name)).map((c) => templateReply(c, p)).join("\n") : templateReply(last, p));
+  // the model's own words only when they match the post-action state (2.10); otherwise a template built from that state
+  const modelReply = factual ? null : cleanReply(turn.reply, turn.message, turn.prompts);
+  const content = (modelReply && replyMatchesState(modelReply, p, turn.calls) ? modelReply : null) ?? (factual ? done.filter((c) => STRUCTURAL.has(c.name)).map((c) => templateReply(c, p)).join("\n") : templateReply(last, p));
   return { content, meta: { suggestions, ...(reasoning ? { reasoning } : {}), tools: done.map((c) => c.name) } };
 }
 
@@ -514,7 +576,7 @@ export async function composeReply(turn: TurnState): Promise<{ content: string; 
 export async function turnSuggestions(turn: TurnState, extra: string[] = []): Promise<string[]> {
   const p = await getProject(turn.projectId);
   const list = cleanSuggestions([...extra, ...turn.suggestions], turn.message);
-  return p ? withApprove(p, list.length ? list : defaultSuggestions(p)) : list;
+  return withoutApprove(p && !list.length ? defaultSuggestions(p) : list);
 }
 
 /** For turns handled without the model (attachments, image feedback, offline fallback): the same reply + chips. */

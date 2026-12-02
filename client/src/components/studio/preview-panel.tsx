@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Clapperboard, Film, SunDim, Loader2, Sparkles, Upload, Clock, Monitor, Tablet, Smartphone, RotateCw, GraduationCap, Lightbulb, Rocket, ChartColumn, Pencil, Mic, FileText, Plus, X, type LucideIcon } from "lucide-react";
+import { ArrowRight, Clapperboard, Film, SunDim, Loader2, Sparkles, Upload, Clock, Monitor, Tablet, Smartphone, RotateCw, GraduationCap, Lightbulb, Rocket, ChartColumn, Pencil, Mic, FileText, Plus, X, type LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -25,11 +24,11 @@ import {
   type StartOptions,
   type TemplateId,
 } from "@backend/lib/start-options";
-import { FrameworkDot } from "./library-panel";
 import { DeviceFrame, type Device } from "./device-frame";
 import { TextEditorDialog, type TextTarget } from "./text-editor";
 import { voiceState } from "./voice-panel";
 import { SlideThumb } from "./slide-thumb";
+import { Storyboard } from "./storyboard";
 import type { PanelId } from "./tool-rail";
 
 const STATUS_STYLE = {
@@ -38,7 +37,20 @@ const STATUS_STYLE = {
   approved: "bg-emerald-400",
 } as const;
 
-export function PreviewPanel({ studio, registry, recent, onOpenPanel }: { studio: Studio; registry: Registry | null; recent: ProjectSummary[]; onOpenPanel: (panel: PanelId) => void }) {
+export function PreviewPanel({
+  studio,
+  registry,
+  recent,
+  onOpenPanel,
+  startTools,
+}: {
+  studio: Studio;
+  registry: Registry | null;
+  recent: ProjectSummary[];
+  onOpenPanel: (panel: PanelId) => void;
+  /** shown at the right of the start screen's title row (model status, ⋯ menu) */
+  startTools?: React.ReactNode;
+}) {
   const { project, busy, previewIndex, scope } = studio;
   // app view: preview the same HTML at a tablet / mobile viewport (hooks must run before the early return)
   const [device, setDevice] = useState<Device>("desktop");
@@ -95,7 +107,7 @@ export function PreviewPanel({ studio, registry, recent, onOpenPanel }: { studio
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [isBusy]);
-  if (!project) return <Landing studio={studio} recent={recent} />;
+  if (!project) return <Landing studio={studio} recent={recent} tools={startTools} />;
 
   const openEditor = (index: number) => {
     frameRef.current?.contentWindow?.postMessage({ type: "pm:pause" }, "*");
@@ -422,9 +434,9 @@ function OptionSelect({
   const shown = items.find((i) => i.value === value)?.label ?? autoLabel;
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-[10px] font-medium text-muted-foreground">{label}</span>
+      <span className="text-xs text-muted-foreground">{label}</span>
       <Select value={value ?? AUTO} onValueChange={(v) => onChange(v === AUTO ? undefined : v)} disabled={disabled}>
-        <SelectTrigger size="sm" className="h-8 w-full text-xs" aria-label={label}>
+        <SelectTrigger size="sm" className="h-8 w-full text-[13px]" aria-label={label}>
           {/* explicit text: always shows the current choice, even before the list has been opened */}
           <SelectValue>{shown}</SelectValue>
         </SelectTrigger>
@@ -445,7 +457,7 @@ function OptionSelect({
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] }) {
+function Landing({ studio, recent, tools }: { studio: Studio; recent: ProjectSummary[]; tools?: React.ReactNode }) {
   const [prompt, setPrompt] = useState("");
   const [opts, setOpts] = useState<StartOptions>({});
   const [category, setCategory] = useState<ExampleCategory>("School");
@@ -481,24 +493,24 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
 
   return (
     <ScrollArea className="h-full">
-      <div className="pm-grid-bg mx-auto flex min-h-full max-w-3xl flex-col justify-center gap-8 px-6 py-10">
-        <div className="flex flex-col gap-3">
-          <Badge variant="outline" className="w-fit gap-1.5 text-[11px]">
-            <FrameworkDot fw="remotion" /> <FrameworkDot fw="anime" /> <FrameworkDot fw="motion" /> <FrameworkDot fw="gsap" /> 80 modular animation components
-          </Badge>
-          <h1 className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">Turn a prompt or your slides into an animated video — as one HTML file.</h1>
-          <p className="max-w-2xl text-sm text-muted-foreground">
-            An AI model (Claude or a local model) plans the story, then designs each slide from Remotion, anime.js, Motion and GSAP components. You approve or redesign every slide before moving on.
-          </p>
+      <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-8 sm:px-8 sm:py-10">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="min-w-0">
+            <h1 className="text-[28px] leading-tight font-medium">New video</h1>
+            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+              Describe it or drop in your slides. The director plans the story and designs each slide, you approve or redesign every one, and it exports as one HTML file.
+            </p>
+          </div>
+          {tools}
         </div>
 
-        <div className="grid gap-4 md:grid-cols-5">
-          <div className="flex flex-col gap-3 rounded-xl border bg-card/70 p-4 md:col-span-3">
-            <label htmlFor="landing-prompt" className="flex items-center gap-2 text-sm font-medium">
-              <Sparkles className="size-4 text-primary" /> Generate from a prompt
+        <div className="grid gap-6 md:grid-cols-5">
+          <div className="flex flex-col gap-4 rounded-2xl border bg-card p-5 sm:p-6 md:col-span-3">
+            <label htmlFor="landing-prompt" className="text-[15px] font-medium">
+              Describe your video
             </label>
-            <div className="flex flex-col gap-1.5">
-              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Start from a template (optional)">
+            <div className="flex flex-col gap-2">
+              <div className="flex flex-wrap gap-2" role="group" aria-label="Start from a template (optional)">
                 {TEMPLATES.map((t) => {
                   const Icon = TEMPLATE_ICON[t.id];
                   const on = opts.template === t.id;
@@ -511,16 +523,16 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
                       onClick={() => pickTemplate(t.id)}
                       disabled={busy}
                       className={cn(
-                        "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors hover:border-primary/50 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60",
-                        on ? "border-primary bg-primary/15 text-foreground" : "text-muted-foreground",
+                        "flex h-8 items-center gap-2 rounded-lg border px-3 text-[13px] transition-[color,background-color,border-color,transform] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.98] disabled:opacity-60",
+                        on ? "border-primary/50 bg-primary/10 text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
                       )}
                     >
-                      <Icon className="size-3.5" /> {t.name}
+                      <Icon className={cn("size-4", on && "text-primary")} /> {t.name}
                     </button>
                   );
                 })}
               </div>
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-xs text-muted-foreground">
                 {template ? `${template.name}: ${template.description.toLowerCase()}. Change any option below.` : "Pick a template to fill in good defaults, or just describe your video."}
               </span>
             </div>
@@ -536,10 +548,10 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
                   ? `Optional: what should the video say or show with ${files.length > 1 ? "these files" : "this file"}?`
                   : (template?.placeholder ?? "Describe the video: topic, audience, number of slides, key facts…")
               }
-              className="min-h-28 resize-none text-sm"
+              className="min-h-28 resize-none text-sm md:flex-1"
               disabled={busy}
             />
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-3">
               <OptionSelect
                 label="Audience"
                 value={opts.audience}
@@ -565,11 +577,12 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
               />
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 text-[11px] leading-snug text-muted-foreground" title={hasStartOptions(opts) ? startOptionsLabel(opts) : undefined}>
+              <span className="min-w-0 text-xs leading-snug text-muted-foreground" title={hasStartOptions(opts) ? startOptionsLabel(opts) : undefined}>
                 {hasStartOptions(opts) ? startOptionsLabel(opts) : "Ctrl/⌘ + Enter"}
               </span>
-              <Button onClick={submit} disabled={!canSubmit} title="Ctrl/⌘ + Enter">
-                {busy ? <Loader2 className="animate-spin" /> : files.length ? <Upload /> : <Sparkles />} {files.length ? `Animate my file${files.length > 1 ? "s" : ""}` : "Plan my video"}
+              <Button size="lg" className="px-4" onClick={submit} disabled={!canSubmit} title="Ctrl/⌘ + Enter">
+                {busy ? <Loader2 className="animate-spin" /> : files.length ? <Upload /> : null} {files.length ? `Animate my file${files.length > 1 ? "s" : ""}` : "Plan my video"}
+                {!busy && !files.length && <ArrowRight />}
               </Button>
             </div>
           </div>
@@ -585,21 +598,13 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
               setDrag(false);
               if (!busy) addFiles(Array.from(e.dataTransfer.files));
             }}
-            className={cn("flex min-h-48 flex-col rounded-xl border border-dashed bg-card/40 transition-colors md:col-span-2", drag && "border-primary bg-primary/10", busy && "opacity-60")}
+            className={cn("flex min-h-48 flex-col rounded-2xl border border-dashed bg-card transition-colors md:col-span-2", drag && "border-primary", busy && "opacity-60")}
           >
             {files.length ? (
               <AttachedFiles files={files} onRemove={(f) => setFiles((cur) => cur.filter((x) => x !== f))} onAdd={() => fileRef.current?.click()} onClear={() => setFiles([])} disabled={busy} />
             ) : (
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                disabled={busy}
-                className="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl p-4 text-center transition-colors hover:bg-card/70 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <Upload className="size-6 text-primary" />
-                <span className="text-sm font-medium">Animate your slides</span>
-                <span className="text-[11px] text-muted-foreground">Drop .pptx, .pdf, .md / .txt or slide images</span>
-              </button>
+              // live storyboard: sketches the video as the prompt and options change; files can still be dropped here
+              <Storyboard prompt={prompt} opts={opts} dragging={drag} disabled={busy} onUpload={() => fileRef.current?.click()} />
             )}
           </div>
           <input
@@ -617,7 +622,7 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
 
         <div className="flex flex-col gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Try an example</span>
+            <span className="text-sm font-medium">Try an example</span>
             <div className="flex gap-1" role="group" aria-label="Example category">
               {EXAMPLE_CATEGORIES.map((c) => (
                 <button
@@ -626,8 +631,8 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
                   aria-pressed={category === c}
                   onClick={() => setCategory(c)}
                   className={cn(
-                    "rounded-full px-2.5 py-0.5 text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-                    category === c ? "bg-primary/15 text-foreground" : "text-muted-foreground hover:text-foreground",
+                    "h-7 rounded-md px-2.5 text-xs transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    category === c ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                   )}
                 >
                   {c}
@@ -635,7 +640,7 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
               ))}
             </div>
           </div>
-          <div className="grid gap-2 sm:grid-cols-3">
+          <div className="grid gap-3 sm:grid-cols-3">
             {EXAMPLES.filter((ex) => ex.category === category).map((ex) => {
               const t = getTemplate(ex.options.template);
               const Icon = t ? TEMPLATE_ICON[t.id] : Sparkles;
@@ -647,11 +652,11 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
                     setOpts((o) => withTemplate(ex.options.template, { language: o.language, ...ex.options }));
                   }}
                   disabled={busy}
-                  className="flex flex-col gap-1.5 rounded-lg border bg-card/40 p-3 text-left text-[11px] leading-snug text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60"
+                  className="flex flex-col gap-2 rounded-xl border bg-card p-4 text-left text-[13px] leading-5 text-muted-foreground transition-colors duration-150 hover:border-foreground/20 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-60"
                 >
                   {t && (
-                    <span className="flex items-center gap-1 text-[10px] font-medium text-foreground/80">
-                      <Icon className="size-3" /> {t.name}
+                    <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <Icon className="size-4 text-muted-foreground" /> {t.name}
                     </span>
                   )}
                   {ex.text}
@@ -663,19 +668,19 @@ function Landing({ studio, recent }: { studio: Studio; recent: ProjectSummary[] 
 
         {recent.length > 0 && (
           <div className="flex flex-col gap-2">
-            <span className="text-xs font-medium text-muted-foreground">Recent projects</span>
-            <ul className="grid gap-2 sm:grid-cols-2">
+            <span className="text-sm font-medium">Recent projects</span>
+            <ul className="grid gap-3 sm:grid-cols-2">
               {recent.slice(0, 6).map((p) => (
                 <li key={p.id}>
                   <button
                     onClick={() => studio.openProject(p.id)}
-                    className="flex w-full items-center gap-3 rounded-lg border bg-card/40 p-3 text-left transition-colors hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                    className="flex w-full items-center gap-3 rounded-xl border bg-card p-4 text-left transition-colors duration-150 hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                   >
                     <Film className="size-4 shrink-0 text-muted-foreground" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-xs font-medium">{p.title}</span>
-                      <span className="text-[11px] text-muted-foreground">
-                        {p.mode === "upload" ? "Uploaded" : "Prompt"} · {p.approvedCount}/{p.slideCount} approved
+                      <span className="block truncate text-sm font-medium">{p.title}</span>
+                      <span className="text-[13px] text-muted-foreground">
+                        {p.mode === "upload" ? "Uploaded" : "Prompt"} · <span className="font-mono text-xs tabular-nums">{p.approvedCount}/{p.slideCount}</span> approved
                       </span>
                     </span>
                   </button>

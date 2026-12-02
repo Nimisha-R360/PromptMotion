@@ -21,6 +21,9 @@ import { PanelShell, ToolRail, type PanelId } from "./tool-rail";
 import { SlidePanel } from "./slide-panel";
 import { ThemePanel } from "./theme-panel";
 import { VoicePanel } from "./voice-panel";
+import { HomeRail, type HomeRailActions } from "@/components/shell/home-rail";
+import type { Session } from "@/lib/auth";
+import { cn } from "@/lib/utils";
 
 /** true while the user is typing somewhere, so single-key shortcuts don't steal their keystrokes */
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || !!t.closest("[role=dialog],[role=listbox],[role=menu]"));
@@ -43,6 +46,8 @@ export function Studio({
   onSignOut,
   startWith = null,
   onStarted,
+  session,
+  onOpenLibrary,
 }: {
   /** side panel open on arrival (the home page's "Explore the library" opens the library) */
   initialPanel?: PanelId | null;
@@ -53,6 +58,10 @@ export function Studio({
   startWith?: { prompt: string; options?: StartOptions; files?: File[] } | null;
   /** the hand-off was picked up (so a refresh or Back doesn't start it twice) */
   onStarted?: () => void;
+  /** signed-in user: the start screen then sits in the app's own shell (Home's rail), not a separate-looking page */
+  session?: Session;
+  /** open the Library page, searching for something (Home rail → Library) */
+  onOpenLibrary?: (query: string) => void;
 } = {}) {
   const studio = useStudio();
   const [registry, setRegistry] = useState<Registry | null>(null);
@@ -220,13 +229,64 @@ export function Studio({
     },
   };
 
+  // model status, export and the ⋯ menu: in the editor's header, or in the start screen's title row
+  const tools = (
+    <>
+          <ModelStatus llm={llm} busy={studio.busy} onSettingsSaved={() => setLlmRefresh((n) => n + 1)} settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen} />
+          {project && <ExportMenu project={project} />}
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" className="size-8" aria-label="More options">
+                <MoreHorizontal />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-60">
+              <DropdownMenuItem onSelect={() => setPaletteOpen(true)}>
+                <Search /> Search projects, slides, actions <DropdownMenuShortcut>{MOD} K</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
+                <Cpu /> AI model settings
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
+                {resolvedTheme === "dark" ? <Sun /> : <Moon />} {resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setShortcutsOpen(true)}>
+                <Keyboard /> Keyboard shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
+              </DropdownMenuItem>
+              {(onHome || onSignOut) && <DropdownMenuSeparator />}
+              {onHome && (
+                <DropdownMenuItem onSelect={onHome}>
+                  <House /> Back to home
+                </DropdownMenuItem>
+              )}
+              {onSignOut && (
+                <DropdownMenuItem onSelect={onSignOut}>
+                  <LogOut /> Sign out
+                </DropdownMenuItem>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+    </>
+  );
+
+  // The start screen (no video open) is a page of the app: Home's rail and Home's page style, so starting a video
+  // doesn't feel like leaving for another site. Once a video is started or opened, the editor takes over the screen.
+  const startScreen = !!session && !!onHome && !!onSignOut && !started && !studio.loading;
+  const railActions: HomeRailActions = {
+    onOpenProject: (id) => studio.openProject(id),
+    onStart: ({ prompt, options }) => void studio.start(prompt, options),
+    onSearchLibrary: (q) => onOpenLibrary?.(q),
+    onNewVideo: () => studio.openProject(null),
+  };
+
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-3">
+      <header className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b px-3", startScreen && "md:hidden")}>
         <button
-          onClick={() => studio.openProject(null)}
+          onClick={onHome ?? (() => studio.openProject(null))}
           className="flex items-center gap-2 rounded-md px-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-          aria-label="Prompt Motion: home"
+          aria-label="Prompt Motion: back to Home"
+          title="Back to Home"
         >
           <span className="flex size-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <Clapperboard className="size-4" />
@@ -292,53 +352,22 @@ export function Studio({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        <div className="ml-auto flex items-center gap-2">
-          <ModelStatus llm={llm} busy={studio.busy} onSettingsSaved={() => setLlmRefresh((n) => n + 1)} settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen} />
-          {project && <ExportMenu project={project} />}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" className="size-8" aria-label="More options">
-                <MoreHorizontal />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-60">
-              <DropdownMenuItem onSelect={() => setPaletteOpen(true)}>
-                <Search /> Search projects, slides, actions <DropdownMenuShortcut>{MOD} K</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
-                <Cpu /> AI model settings
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
-                {resolvedTheme === "dark" ? <Sun /> : <Moon />} {resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setShortcutsOpen(true)}>
-                <Keyboard /> Keyboard shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
-              </DropdownMenuItem>
-              {(onHome || onSignOut) && <DropdownMenuSeparator />}
-              {onHome && (
-                <DropdownMenuItem onSelect={onHome}>
-                  <House /> Back to home
-                </DropdownMenuItem>
-              )}
-              {onSignOut && (
-                <DropdownMenuItem onSelect={onSignOut}>
-                  <LogOut /> Sign out
-                </DropdownMenuItem>
-              )}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+        <div className="ml-auto flex items-center gap-2">{tools}</div>
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <ToolRail active={shownPanel} onPick={setPanel} hasProject={!!project} hasSlide={!!currentSpec} onNew={() => studio.openProject(null)} />
-        {shownPanel && (
+        {startScreen ? (
+          <HomeRail page="studio" session={session!} actions={railActions} onHome={onHome!} onStudio={() => studio.openProject(null)} onSignOut={onSignOut!} />
+        ) : (
+          <ToolRail active={shownPanel} onPick={setPanel} hasProject={!!project} hasSlide={!!currentSpec} onNew={() => studio.openProject(null)} />
+        )}
+        {!startScreen && shownPanel && (
           <PanelShell title={panelView[shownPanel].title} subtitle={panelView[shownPanel].subtitle} onClose={() => setPanel(null)}>
             {panelView[shownPanel].body}
           </PanelShell>
         )}
         <main className="min-w-0 flex-1">
-          {studio.loading ? <div className="pm-shimmer h-full" /> : <PreviewPanel studio={studio} registry={registry} recent={recent} onOpenPanel={setPanel} />}
+          {studio.loading ? <div className="pm-shimmer h-full" /> : <PreviewPanel studio={studio} registry={registry} recent={recent} onOpenPanel={setPanel} startTools={startScreen ? <div className="flex items-center gap-2">{tools}</div> : undefined} />}
         </main>
         {started &&
           (chatOpen ? (

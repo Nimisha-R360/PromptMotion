@@ -91,7 +91,17 @@ export function App() {
             />
           )
         ) : view === "studio" ? (
-          <Studio onHome={() => go("home")} onSignOut={logOut} startWith={startWith} onStarted={() => setStartWith(null)} />
+          <Studio
+            onHome={() => go("home")}
+            onSignOut={logOut}
+            startWith={startWith}
+            onStarted={() => setStartWith(null)}
+            session={session}
+            onOpenLibrary={(q) => {
+              setLibraryQuery(q);
+              go("library");
+            }}
+          />
         ) : (
           <AppShell
             page={view}

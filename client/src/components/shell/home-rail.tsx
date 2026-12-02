@@ -65,8 +65,8 @@ export function HomeRail({
   onStudio,
   onSignOut,
 }: {
-  /** the page the rail sits beside: Home or Library */
-  page: "home" | "library";
+  /** the page the rail sits beside: Home, Library, or the Studio's start screen */
+  page: "home" | "library" | "studio";
   session: Session;
   actions: HomeRailActions;
   onHome: () => void;
@@ -98,8 +98,8 @@ export function HomeRail({
 
   return (
     <>
-      <nav aria-label="Tools" className="hidden w-[68px] shrink-0 flex-col items-center gap-1 border-r bg-sidebar py-2 md:flex">
-        <span className="mb-1 flex size-9 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-md shadow-primary/25" title="Prompt Motion">
+      <nav aria-label="Tools" className="hidden w-[68px] shrink-0 flex-col items-center gap-2 border-r bg-sidebar py-3 md:flex">
+        <span className="mb-3 flex size-9 items-center justify-center rounded-lg bg-primary text-primary-foreground" title="Prompt Motion">
           <Clapperboard className="size-4" />
         </span>
         <button
@@ -129,12 +129,18 @@ export function HomeRail({
             </button>
           );
         })}
-        <button type="button" onClick={onStudio} className={RAIL_BUTTON} title="Open the video studio">
-          <Clapperboard className="size-5" />
+        <button
+          type="button"
+          onClick={onStudio}
+          aria-current={page === "studio" && !panel ? "page" : undefined}
+          className={cn(RAIL_BUTTON, page === "studio" && !panel && "bg-accent font-medium text-foreground")}
+          title="Open the video studio"
+        >
+          <Clapperboard className={cn("size-5", page === "studio" && !panel && "text-primary")} />
           Studio
         </button>
 
-        <div className="mt-auto flex flex-col items-center gap-1">
+        <div className="mt-auto flex flex-col items-center gap-2">
           <button type="button" onClick={actions.onNewVideo} className={RAIL_BUTTON} title="New video">
             <Plus className="size-5" />
             New
@@ -148,7 +154,7 @@ export function HomeRail({
               <button
                 type="button"
                 aria-label={`Account: ${session.name}`}
-                className="mt-1 flex size-10 items-center justify-center rounded-full bg-gradient-to-br from-primary to-cyan-500 text-xs font-semibold text-white transition-transform hover:scale-105 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                className="mt-1 flex size-10 items-center justify-center rounded-full border bg-muted text-xs font-medium text-foreground transition-colors duration-150 hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
               >
                 {initialsOf(session.name)}
               </button>

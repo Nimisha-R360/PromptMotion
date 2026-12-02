@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParam } from "@/hooks/use-search-param";
 import { toast } from "sonner";
-import { api, streamProject } from "@/lib/api";
+import { api, type JobInfo, streamProject } from "@/lib/api";
 import type { Project, SlideTextPatch } from "@backend/lib/types";
 import type { StartOptions } from "@backend/lib/start-options";
 import type { VoiceSettings } from "@backend/lib/voice/voices";
@@ -27,8 +27,6 @@ export interface BusyState {
 const NEW_VIDEO_RE = /\b(video|presentation|deck|explainer|slideshow)\s+(about|on|for|explaining)\b/i;
 export const isNewVideoRequest = (t: string) => t.length >= 100 && (NEW_VIDEO_RE.test(t) || (t.match(/\bslide\s*\d+\s*:/gi)?.length ?? 0) >= 2);
 
-const AFFIRMATIVE = /^(y|yes|yep|ok|okay|approve|approved|looks good|look good|lgtm|great|perfect|next|good|nice|love it|ship it|👍|✅)\b[\s!.]*$/i;
-
 export function useStudio() {
   const [projectId, setProjectId] = useSearchParam("p");
   const [project, setProject] = useState<Project | null>(null);
@@ -36,6 +34,39 @@ export function useStudio() {
   const [previewIndex, setPreviewIndex] = useState(0);
   const [scope, setScope] = useState<"slide" | "all">("slide");
   const abortRef = useRef<AbortController | null>(null);
+  /** project whose job this tab started (Stop cancels it on the server) */
+  const runningRef = useRef<string | null>(null);
+  /** bumped to abandon an older followJob loop (another project opened, a new run started) */
+  const followRef = useRef(0);
+
+  /**
+   * Follow a job that runs on the server without a live stream — after a dropped connection, a reload, or Stop —
+   * showing its status, then reload the project once it is no longer running. Returns the job's final status.
+   */
+  const followJob = useCallback(async (id: string, kind: BusyState["kind"], status?: string): Promise<JobInfo["status"] | null> => {
+    const mine = ++followRef.current;
+    let last: JobInfo | null = null;
+    for (let i = 0; i < 1800 && followRef.current === mine; i++) {
+      const job = await api
+        .job(id)
+        .then((r) => r.job)
+        .catch(() => undefined); // offline for a moment: keep waiting
+      if (job === null || (job && job.status !== "running")) {
+        last = job;
+        break;
+      }
+      if (job) setBusy((b) => ({ kind: b?.kind ?? kind, index: b?.index, tokens: 0, startedAt: b?.startedAt ?? Date.parse(job.startedAt), status: status ?? job.label ?? "Working…" }));
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    if (followRef.current !== mine) return null;
+    try {
+      setProject(await api.project(id));
+    } catch {
+      /* the next action reloads it */
+    }
+    setBusy(null);
+    return last?.status ?? null;
+  }, []);
 
   // load project from URL
   useEffect(() => {
@@ -48,6 +79,13 @@ export function useStudio() {
         setProject(p);
         setPreviewIndex(p.currentIndex);
         setScope(p.stage === "complete" ? "all" : "slide");
+        // work still running on the server (page reloaded mid-design): show it and pick up the result
+        api
+          .job(p.id)
+          .then(({ job }) => {
+            if (!cancelled && job?.status === "running") void followJob(p.id, job.kind === "slide" ? "slide" : job.kind === "voice" ? "voice" : job.kind === "outline" ? "outline" : "agent");
+          })
+          .catch(() => {});
       })
       .catch((e) => {
         toast.error(e.message);
@@ -67,6 +105,8 @@ export function useStudio() {
       abortRef.current?.abort();
       const ac = new AbortController();
       abortRef.current = ac;
+      followRef.current++;
+      runningRef.current = (body as { projectId?: string })?.projectId ?? null;
       setBusy({ ...state, tokens: 0, startedAt: Date.now() });
       try {
         const p = await streamProject(
@@ -82,16 +122,25 @@ export function useStudio() {
         setProject(p);
         return p;
       } catch (e) {
-        if ((e as Error).name !== "AbortError") toast.error((e as Error).message);
-        // refresh to show any partial state
+        if ((e as Error).name === "AbortError") return null; // Stop (cancel() follows the job) or a newer run
         const id = (body as { projectId?: string })?.projectId;
+        // the stream dropped but the job keeps running on the server: keep showing it and pick up the result
+        const job = id ? await api.job(id).then((r) => r.job).catch(() => null) : null;
+        if (id && job?.status === "running") {
+          toast.info("Connection interrupted — still working on the server…");
+          await followJob(id, state.kind);
+          return null;
+        }
+        toast.error((e as Error).message);
+        // refresh to show any partial state
         if (id) api.project(id).then(setProject).catch(() => {});
         return null;
       } finally {
-        setBusy(null);
+        if (abortRef.current === ac) runningRef.current = null;
+        setBusy((b) => (abortRef.current === ac ? null : b));
       }
     },
-    [],
+    [followJob],
   );
 
   const runOutline = useCallback(
@@ -232,15 +281,10 @@ export function useStudio() {
         toast.info("That looks like a new video request: starting a new project for it.");
         return start(t);
       }
-      // fast path: a plain "yes / approve" needs no model call — same effect as the Approve button
-      if (AFFIRMATIVE.test(t)) {
-        if (project.stage === "outline_review") return approveOutline();
-        if (project.slides[previewIndex]?.status === "review") return approveSlide(previewIndex);
-      }
-      // everything else is understood and acted on by the Director agent
+      // a chat message never approves (only the Approve buttons do): everything is handled by the Director agent
       return runAgent(project, t, previewIndex);
     },
-    [project, start, upload, approveOutline, approveSlide, runAgent, previewIndex],
+    [project, start, upload, runAgent, previewIndex],
   );
 
   const applyComponent = useCallback(
@@ -373,7 +417,22 @@ export function useStudio() {
     [project, makeVoiceover],
   );
 
-  const cancel = useCallback(() => abortRef.current?.abort(), []);
+  /** Stop: close this tab's stream and cancel the job on the server, then wait for it to wind down and reload. */
+  const cancel = useCallback(() => {
+    const id = runningRef.current;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    runningRef.current = null;
+    if (!id) return;
+    setBusy((b) => (b ? { ...b, status: "Stopping…" } : b));
+    api
+      .cancelJob(id)
+      .then(() => followJob(id, "agent", "Stopping…"))
+      .then((status) => {
+        if (status === "cancelled") toast.info("Stopped. Nothing from that step was saved.");
+      })
+      .catch((e) => toast.error((e as Error).message));
+  }, [followJob]);
 
   // the URL is the source of truth for which project is open
   const visible = projectId ? project : null;

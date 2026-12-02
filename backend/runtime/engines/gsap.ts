@@ -9,6 +9,9 @@ import { MotionPathPlugin } from "gsap/MotionPathPlugin";
 import { CustomEase } from "gsap/CustomEase";
 import { EngineImpls, Seek, clamp, formatNumber, h, s, svgRoot } from "../dom";
 
+/** Slide text → HTML that renders exactly that text (for GSAP plugins that write innerHTML). */
+const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
 gsap.registerPlugin(SplitText, ScrambleTextPlugin, TextPlugin, DrawSVGPlugin, MorphSVGPlugin, MotionPathPlugin, CustomEase);
 CustomEase.create("pmSnap", "M0,0 C0.14,0 0.24,1.12 0.48,1.04 0.7,0.97 0.8,1 1,1");
 
@@ -49,7 +52,8 @@ export const gsapEngine: EngineImpls = {
       const caret = h("span", "pm-caret", "|");
       caret.style.color = ctx.theme.accent;
       el.append(txt, caret);
-      const tl = paused().to(txt, { duration: Math.min(2.2, full.length * 0.05), text: { value: full }, ease: "none" });
+      // TextPlugin parses its value as HTML: escape the slide text so it can only ever render as text (XSS)
+      const tl = paused().to(txt, { duration: Math.min(2.2, full.length * 0.05), text: { value: escapeHtml(full) }, ease: "none" });
       const blink = paused().to(caret, { opacity: 0, duration: 0.4, repeat: 99, yoyo: true, ease: "steps(1)" });
       return (t) => {
         tl.time(clamp(t, 0, tl.duration()));

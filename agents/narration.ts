@@ -1,4 +1,6 @@
 import "server-only";
+import { CancelledError } from "@agents/cancel";
+import { sanitize } from "@agents/injection";
 import { chatJson, LlmUnavailableError } from "@agents/llm";
 import { startOptionsBrief } from "@backend/lib/start-options";
 import type { Project } from "@backend/lib/types";
@@ -65,7 +67,7 @@ export async function writeNarration(project: Project, index: number, spec: Slid
   const prev = index > 0 ? project.slides[index - 1].spec?.narration : undefined;
   const where = index === 0 ? "the FIRST slide: open the video and say what it's about" : index === total - 1 ? "the LAST slide: wrap up and thank the viewer" : `slide ${index + 1} of ${total}`;
   const user = [
-    `VIDEO: "${project.title}"${project.prompt ? ` — request: ${project.prompt.slice(0, 400)}` : ""}`,
+    `VIDEO: "${project.title}"${project.prompt ? ` — request: ${sanitize(project.prompt).slice(0, 400)}` : ""}`,
     ...startOptionsBrief({ ...project.options, language: undefined }, "slide"),
     `This is ${where}.`,
     `SLIDE TEXT: ${JSON.stringify(slideWords(spec))}`,
@@ -79,6 +81,7 @@ export async function writeNarration(project: Project, index: number, spec: Slid
     const text = cleanNarration(raw.narration ?? "");
     if (text.split(" ").length >= 6) return { text, usedLlm: true };
   } catch (e) {
+    if (e instanceof CancelledError) throw e;
     if (!(e instanceof LlmUnavailableError)) console.error("[voice] narration failed, using the slide text", e);
   }
   return { text: fallbackNarration(spec, index, total), usedLlm: false };

@@ -1,4 +1,5 @@
 import "server-only";
+import { CancelledError, currentSignal, throwIfCancelled } from "@agents/cancel";
 import { activeCloud, AUX_MODELS, cloudChat, describeProviderError, isProviderUnavailable, PROVIDER_NAME, recordCloudResult, verifyCloud, type LlmProvider } from "@agents/llm-providers";
 
 /**
@@ -134,6 +135,10 @@ export interface ChatJsonOptions {
  * Progress to the browser is reported by the route via heartbeats instead.
  */
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
+  // a job's Stop button (agents/cancel.ts) cancels every model call made inside it
+  throwIfCancelled();
+  const job = currentSignal();
+  if (job) opts = { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, job]) : job };
   const active = await activeCloud();
   const cloud = active && opts.aux ? { ...active, model: AUX_MODELS[active.provider] } : active;
   if (cloud) return cloudChatJson<T>(cloud, opts);
@@ -158,6 +163,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
     });
   } catch (e) {
     state.inflight--;
+    if (job?.aborted) throw new CancelledError();
     if ((e as Error).name === "TimeoutError") throw new Error("The local model timed out.");
     throw new LlmUnavailableError(`Local model is not reachable at ${LLM_BASE_URL}`);
   }
@@ -199,6 +205,7 @@ async function cloudChatJson<T>(cloud: NonNullable<Awaited<ReturnType<typeof act
     );
     recordCloudResult({ ...cloud, apiKey: cloud.apiKey }, null);
   } catch (e) {
+    if (currentSignal()?.aborted) throw new CancelledError();
     if ((e as Error).name === "TimeoutError") throw new Error(`${name} timed out.`);
     // key / billing / model problems show up in the status badge until a request succeeds again
     const reason = describeProviderError(e, cloud);

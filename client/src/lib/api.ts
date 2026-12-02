@@ -87,7 +87,22 @@ export interface Registry {
   layouts: { id: string; description: string }[];
 }
 
+/** A long-running job on a project (agent turn, outline, slide design, voiceover) — see backend/lib/jobs.ts. */
+export interface JobInfo {
+  id: string;
+  kind: "agent" | "outline" | "slide" | "voice";
+  status: "running" | "done" | "failed" | "cancelled";
+  label: string | null;
+  error: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
 export const api = {
+  /** the project's running (or latest) job: reconnect after a dropped stream or a reload */
+  job: (id: string) => request(`/api/projects/${id}/job`, { cache: "no-store" }).then(json<{ job: JobInfo | null }>),
+  /** Stop: cancel the running job on the server (not just this browser's stream) */
+  cancelJob: (id: string) => post(`/api/projects/${id}/job/cancel`).then(json<{ cancelled: boolean }>),
   registry: () => request("/api/registry").then(json<Registry>),
   llm: () => request("/api/llm", { cache: "no-store" }).then(json<LlmStatus>),
   llmSettings: () => request("/api/llm/settings", { cache: "no-store" }).then(json<LlmSettings>),

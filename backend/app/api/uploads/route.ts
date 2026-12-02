@@ -3,10 +3,21 @@ import path from "node:path";
 import { apiError } from "@/lib/api";
 import { addMessage, createProject, getProject, replaceSlides } from "@/lib/data/projects";
 import { parseUpload, SUPPORTED } from "@/lib/parsers";
-import { mediaMime, saveAsset } from "@/lib/assets";
+import { MediaRejectedError, mediaMime, safeMedia, saveAsset } from "@/lib/assets";
 import type { SlideBrief } from "@/lib/types";
+import { blockedReason, slideWords } from "@agents/moderation";
 
 export const runtime = "nodejs";
+
+/** A deck's slide image: one that is not a real image is left out (the slide keeps its text) instead of failing the upload. */
+async function saveDeckImage(projectId: string, data: Buffer, mime: string): Promise<string | undefined> {
+  try {
+    return await saveAsset(projectId, data, mime);
+  } catch (e) {
+    if (e instanceof MediaRejectedError) return undefined;
+    throw e;
+  }
+}
 
 const MAX_BYTES = 40 * 1024 * 1024;
 
@@ -25,11 +36,23 @@ export async function POST(req: Request) {
   const hasVideo = files.some((f) => mediaMime(f.name)?.startsWith("video/"));
   if (allMedia && (instructions || hasVideo)) {
     if (instructions.length < 3) return apiError(400, "need_prompt", "Type what the video should be about, then attach the clips");
+    const blocked = await blockedReason(instructions, "request");
+    if (blocked) return apiError(422, "content_blocked", blocked);
+    // check every file's real contents before creating anything (SVGs come back as PNG)
+    const checked: { data: Buffer; mime: string; name: string }[] = [];
+    for (const f of files.slice(0, 20)) {
+      try {
+        checked.push({ ...(await safeMedia(Buffer.from(await f.arrayBuffer()), mediaMime(f.name)!)), name: f.name });
+      } catch (e) {
+        if (e instanceof MediaRejectedError) return apiError(400, "unsupported", `Unsupported file: ${f.name} (${e.message}).`);
+        throw e;
+      }
+    }
     const title = instructions.split(/[.\n!?]/)[0].slice(0, 70) || "Untitled video";
     const id = await createProject({ title, mode: "prompt", prompt: instructions, stage: "outline" });
     const media: string[] = [];
     // sequential: keeps the files in the order they were attached
-    for (const f of files.slice(0, 20)) media.push(await saveAsset(id, Buffer.from(await f.arrayBuffer()), mediaMime(f.name)!, f.name));
+    for (const f of checked) media.push(await saveAsset(id, f.data, f.mime, f.name));
     await addMessage(id, "user", "text", instructions, { media });
     return NextResponse.json(await getProject(id), { status: 201 });
   }
@@ -44,12 +67,15 @@ export async function POST(req: Request) {
     return apiError(422, "parse_failed", `Could not read the file: ${(e as Error).message}`);
   }
   if (!deck.slides.length) return apiError(422, "empty", "No slides with content were found in the upload");
+  // content safety: the deck's own words become the slides, so they are checked with the instructions
+  const blocked = await blockedReason([instructions, deck.title, ...deck.slides.slice(0, 40).map((s) => slideWords(null, s.brief))].join("\n"), "request");
+  if (blocked) return apiError(422, "content_blocked", blocked);
 
   const sourceName = files.map((f) => f.name).join(", ").slice(0, 200);
   const id = await createProject({ title: deck.title, mode: "upload", prompt: instructions, stage: "outline_review", sourceName });
   const briefs: SlideBrief[] = [];
   // sequential: keeps the slides' images in upload order
-  for (const s of deck.slides.slice(0, 40)) briefs.push({ ...s.brief, locked: true, image: s.image ? await saveAsset(id, s.image.data, s.image.mime) : undefined });
+  for (const s of deck.slides.slice(0, 40)) briefs.push({ ...s.brief, locked: true, image: s.image ? await saveDeckImage(id, s.image.data, s.image.mime) : undefined });
   await replaceSlides(id, briefs);
   await addMessage(id, "user", "text", `Uploaded ${sourceName}${instructions ? `\n\n${instructions}` : ""}`);
   await addMessage(id, "assistant", "outline", `I found **${briefs.length} slides** in ${sourceName}. I'll keep your content and design each slide with animated components. Approve to start with slide 1.`, {

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { apiError, sse, tryLock, unlock } from "@/lib/api";
+import { apiError, sse } from "@/lib/api";
+import { startJob } from "@/lib/jobs";
 import { getProject } from "@/lib/data/projects";
 import { voiceSlide, voiceVideo } from "@agents/actions";
 import { setActivity, type LlmPhase } from "@agents/llm";
@@ -25,7 +26,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const { index, rewrite } = parsed.data;
   if (index != null && !project.slides[index]?.spec) return apiError(404, "not_found", "That slide has no design yet");
-  if (!tryLock(id)) return apiError(409, "busy", "A generation is already running for this project");
+  // one running job per project (durable, across server instances); the work survives a dropped stream
+  const job = await startJob(id, "voice", "Making the voiceover…");
+  if (!job) return apiError(409, "busy", "A generation is already running for this project");
 
   return sse(async (send) => {
     const started = Date.now();
@@ -33,17 +36,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const r = {
       status: (phase: LlmPhase, text: string) => {
         setActivity({ projectId: id, phase, label: text });
+          job.setLabel(text);
         send("status", { text, phase });
       },
     };
     try {
-      if (index != null) await voiceSlide(id, index, r, { rewrite });
-      else await voiceVideo(id, r);
-      send("done", await getProject(id));
+      await job.run(async () => {
+        if (index != null) await voiceSlide(id, index, r, { rewrite });
+        else await voiceVideo(id, r);
+        send("done", await getProject(id));
+      });
     } finally {
       clearInterval(beat);
       setActivity(null);
-      unlock(id);
     }
   });
 }

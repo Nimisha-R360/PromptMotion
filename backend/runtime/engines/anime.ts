@@ -37,11 +37,12 @@ export const anime: EngineImpls = {
       const tl = createTimeline({ autoplay: false })
         .set(el, { opacity: 1 })
         .add(el, {
-          innerHTML: scrambleText({ text: full, chars: "uppercase", seed: ctx.seed || 7, cursor: "_", revealRate: 40 }),
+          // slide text is plain text: written through textContent, never parsed as HTML (XSS)
+          textContent: scrambleText({ text: full, chars: "uppercase", seed: ctx.seed || 7, cursor: "_", revealRate: 40 }),
           duration: Math.min(1800, 300 + full.length * 35),
           ease: "linear",
         });
-      el.innerHTML = full;
+      el.textContent = full;
       const seek = drive(tl);
       return (t) => {
         if (t <= 0) {

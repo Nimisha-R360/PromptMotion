@@ -14,6 +14,13 @@ import { SLOT_CATEGORY, STYLES, type SlideSpec, type Slot } from "@backend/runti
 import type { Project, SlideBrief } from "@backend/lib/types";
 import { recordSignals } from "@backend/lib/data/memory";
 import { designerMemory } from "@agents/memory/context";
+import { ActionError } from "@agents/actions-error";
+import { throwIfCancelled } from "@agents/cancel";
+import { assertSafe, slideWords } from "@agents/moderation";
+import { leaksPrompt, sanitize } from "@agents/injection";
+import { ensureCoverage, keepCopyForStyleFeedback, markUngrounded, userText } from "@agents/grounding";
+
+const LEAKED = "I stopped before saving: the generated text repeated my internal instructions instead of your content. Nothing was changed — please try again.";
 
 /**
  * Project actions shared by the REST routes (buttons) and the Director agent's tools,
@@ -24,7 +31,7 @@ export interface Reporter {
   status: (phase: LlmPhase, text: string) => void;
   progress?: (tokens: number) => void;
 }
-export class ActionError extends Error {}
+export { ActionError };
 
 /** feedback about the slide's motion ("change the title animation", "a different effect") */
 const ASKS_FOR_MOTION = /\b(animat\w*|effects?|motion|decod\w*|count(?:er|ing|s)?|scrambl\w*|reveal\w*)\b/i;
@@ -53,6 +60,8 @@ export async function planOutline(projectId: string, feedback: string | undefine
   if (project.stage !== "outline" && project.stage !== "outline_review") throw new ActionError("The outline is already approved; redesign individual slides instead.");
   // before an outline exists, the request itself is the input — there is nothing to revise yet
   if (project.stage === "outline" || !project.slides.length) feedback = undefined;
+  // content safety: the request first (the video prompt, or the revision feedback) …
+  await assertSafe(feedback ?? project.prompt, "request");
   r.status(feedback ? "revising" : "planning", (feedback ? "Revising the outline with your feedback…" : "Planning the video outline…") + ((await isWarm(DESIGNER_SYSTEM)) ? "" : COLD));
   const memory = await designerMemory({ projectId });
   const out = await generateOutline(
@@ -64,6 +73,15 @@ export async function planOutline(projectId: string, feedback: string | undefine
     },
     memory,
   );
+  // … then what the model wrote, before anything is saved
+  throwIfCancelled();
+  // grounding (2.9): every figure / name from the request is somewhere in the outline, and figures the model made up
+  // are marked as examples
+  const sources = userText(project, feedback);
+  out.briefs = ensureCoverage(out.briefs, sanitize(`${project.prompt}\n${feedback ?? ""}`)).briefs.map((b) => (b.locked ? b : markUngrounded(b, sources).slide));
+  const outlineWords = [out.title, ...out.briefs.map((b) => slideWords(null, b))].join("\n");
+  await assertSafe(outlineWords, "slide");
+  if (leaksPrompt(outlineWords, DESIGNER_SYSTEM)) throw new ActionError(LEAKED);
   await replaceSlides(projectId, out.briefs);
   await updateProject(projectId, { title: out.title, theme: out.theme, mood: out.mood, stage: "outline_review", currentIndex: 0 });
   await addMessage(
@@ -89,6 +107,7 @@ export async function designSlide(projectId: string, index: number, feedback: st
   let project = await need(projectId);
   if (!project.slides[index]) throw new ActionError(`Slide ${index + 1} does not exist (the video has ${project.slides.length} slides).`);
   if (project.stage !== "designing" && project.stage !== "complete") throw new ActionError("Approve the outline first.");
+  await assertSafe(feedback, "request");
   if (feedback) {
     const theme = themeFromFeedback(feedback);
     if (theme && theme !== project.theme) {
@@ -109,6 +128,13 @@ export async function designSlide(projectId: string, index: number, feedback: st
     },
     memory,
   );
+  // content safety: the slide's words (and voiceover script) are checked before the design is saved
+  throwIfCancelled();
+  // grounding (2.9): look-only feedback keeps the slide's words; figures nobody gave us are marked as examples
+  res.spec = keepCopyForStyleFeedback(project.slides[index].spec, res.spec, feedback);
+  res.spec = markUngrounded(res.spec, userText(project, feedback)).slide;
+  await assertSafe(slideWords(res.spec, res.brief), "slide");
+  if (leaksPrompt(slideWords(res.spec, res.brief), DESIGNER_SYSTEM)) throw new ActionError(LEAKED);
   if (res.brief) await updateSlideBrief(projectId, index, res.brief);
   // an Onda card the user added stays when the AI redesigns the slide
   const prevCard = project.slides[index].spec?.card;
@@ -164,6 +190,8 @@ export async function voiceSlide(projectId: string, index: number, r: Reporter, 
   if (opts.rewrite || !spec.narration?.trim()) {
     r.status("narrating", `Writing the voiceover for slide ${n}…`);
     const { text } = await writeNarration(project, index, spec);
+    throwIfCancelled();
+    await assertSafe(text, "slide");
     spec = { ...spec, narration: text, narrationEdited: undefined };
     await patchSlideSpec(projectId, index, spec);
   }
@@ -172,6 +200,7 @@ export async function voiceSlide(projectId: string, index: number, r: Reporter, 
   if (old && old.text === text && old.voice === voice && old.speed === speed && voiceCoversText(old)) return { slide: n, seconds: old.duration, upToDate: true };
   r.status("recording", `Recording the voiceover for slide ${n}…`);
   const speech = await speak(text, voice, speed);
+  throwIfCancelled(); // a stop during recording keeps the old voiceover
   const src = await saveAsset(projectId, speech.mp3, "audio/mpeg", `voiceover-slide-${n}.mp3`);
   // the slide may have changed while recording (e.g. its narration was edited): store on top of the latest design
   const latest = (await need(projectId)).slides[index].spec ?? spec;
@@ -225,6 +254,7 @@ export async function editText(projectId: string, index: number, field: TextFiel
   const { slide, spec } = await designed(projectId, index);
   r.status("editing", `Editing the ${field} of slide ${index + 1}…`);
   const clean = text.replace(/\s+/g, " ").trim();
+  await assertSafe(clean, "request");
   const next: SlideSpec = { ...spec };
   const brief: SlideBrief = { ...slide.brief };
   if (field === "bullets") {

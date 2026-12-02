@@ -40,18 +40,3 @@ export function sse(run: (send: Send) => Promise<void>) {
     headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" },
   });
 }
-
-/** One generation per project at a time (the local model is single-tenant anyway). */
-declare global {
-  var __pmBusy: Set<string> | undefined;
-}
-const busy = (globalThis.__pmBusy ??= new Set<string>());
-export function tryLock(id: string) {
-  if (busy.has(id)) return false;
-  busy.add(id);
-  return true;
-}
-export function unlock(id: string) {
-  busy.delete(id);
-}
-export const isBusy = (id: string) => busy.has(id);

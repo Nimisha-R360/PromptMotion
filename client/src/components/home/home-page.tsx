@@ -5,14 +5,11 @@ import { toast } from "sonner";
 import {
   ArrowRight,
   ChartColumn,
-  CheckCircle2,
   CircleAlert,
-  Clapperboard,
+  CircleCheck,
   Dices,
   ExternalLink,
-  Film,
   GraduationCap,
-  Layers,
   LayoutGrid,
   History,
   Lightbulb,
@@ -21,16 +18,13 @@ import {
   MessageSquareText,
   MoreHorizontal,
   PenLine,
-  Plus,
   Rocket,
   RotateCw,
   Search,
   Shuffle,
   Smartphone,
-  Sparkles,
   Trash2,
   Upload,
-  Wand2,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -56,17 +50,50 @@ export interface StartRequest {
   files?: File[];
 }
 
-const greeting = () => {
-  const h = new Date().getHours();
-  return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
+/** a video's stage: a quiet label with a status dot (the only colour in a row) */
+const STAGE: Record<ProjectSummary["stage"], { label: string; dot: string }> = {
+  outline: { label: "Planning", dot: "bg-amber-500" },
+  outline_review: { label: "Outline ready", dot: "bg-amber-500" },
+  designing: { label: "Designing", dot: "bg-primary" },
+  complete: { label: "Completed", dot: "bg-emerald-500" },
 };
 
-const STAGE: Record<ProjectSummary["stage"], { label: string; tone: string }> = {
-  outline: { label: "Planning", tone: "bg-amber-500/10 text-amber-500" },
-  outline_review: { label: "Outline ready", tone: "bg-amber-500/10 text-amber-500" },
-  designing: { label: "Designing", tone: "bg-primary/10 text-primary" },
-  complete: { label: "Complete", tone: "bg-emerald-500/10 text-emerald-500" },
-};
+function StageLabel({ stage }: { stage: ProjectSummary["stage"] }) {
+  return (
+    <span className="flex items-center gap-1.5">
+      <span aria-hidden className={cn("size-1.5 rounded-full", STAGE[stage].dot)} />
+      {STAGE[stage].label}
+    </span>
+  );
+}
+
+/**
+ * Signature: a video's progress as a filmstrip — one frame per slide, filled once the slide is approved, with a
+ * mono count. Long videos keep at most 12 frames (each then stands for a few slides).
+ */
+function Filmstrip({ done, total, size = "sm" }: { done: number; total: number; size?: "sm" | "lg" }) {
+  const frames = Math.max(1, Math.min(total, 12));
+  const filled = total ? Math.round((done / total) * frames) : 0;
+  const lg = size === "lg";
+  return (
+    <span role="img" aria-label={`${done} of ${total} slides approved`} className={cn("flex items-center gap-3", lg && "w-full")}>
+      <span aria-hidden className={cn("flex", lg ? "flex-1 gap-1" : "gap-0.5")}>
+        {Array.from({ length: frames }, (_, i) => (
+          <span
+            key={i}
+            className={cn(
+              lg ? "h-6 flex-1 rounded-[3px]" : "h-3 w-2 rounded-[2px]",
+              i < filled ? (lg ? "bg-primary" : "bg-foreground/55") : "border border-foreground/15",
+            )}
+          />
+        ))}
+      </span>
+      <span className="font-mono text-xs text-muted-foreground tabular-nums">
+        {done}/{total}
+      </span>
+    </span>
+  );
+}
 
 const TEMPLATE_ICON: Record<TemplateId, LucideIcon> = { lesson: GraduationCap, explainer: Lightbulb, launch: Rocket, reel: Smartphone, report: ChartColumn };
 
@@ -162,15 +189,24 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
     };
   }, [projects]);
   const continueWith = projects?.find((p) => p.stage !== "complete") ?? null;
-  const first = session.name.split(/\s+/)[0];
   const isNew = projects !== null && projects.length === 0;
+  const summary =
+    projects === null || loadError
+      ? ""
+      : isNew
+        ? "Describe a video below, or drop in a deck to animate"
+        : `${stats.progress} in progress · ${stats.slides} slide${stats.slides === 1 ? "" : "s"} approved`;
 
   return (
-    <div ref={rootRef} className="mx-auto flex w-full max-w-6xl flex-col gap-7 px-5 py-8 sm:px-8 sm:py-10">
-      <section data-enter className="flex flex-wrap items-end justify-between gap-3 opacity-0">
+    <div
+      ref={rootRef}
+      aria-label={`Home for ${session.name}`}
+      className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-8 sm:px-8 sm:py-10 [&_svg]:[stroke-width:1.5]"
+    >
+      <section data-enter className="flex flex-wrap items-end justify-between gap-4 opacity-0">
         <div>
-          <p className="text-sm text-muted-foreground">{greeting()},</p>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">{first}</h1>
+          <h1 className="text-[28px] leading-tight font-medium">Home</h1>
+          <p className="mt-1 h-5 text-sm text-muted-foreground tabular-nums">{summary}</p>
         </div>
         <Button variant="outline" onClick={() => onOpen("library")}>
           <LayoutGrid /> Browse library
@@ -192,12 +228,12 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
 
       {loadError ? (
         <section data-enter role="alert" className="flex flex-wrap items-center gap-4 rounded-xl border border-destructive/30 bg-destructive/5 p-5 opacity-0">
-          <span className="flex size-10 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-            <CircleAlert className="size-5" />
+          <span className="flex size-9 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+            <CircleAlert className="size-4" />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-sm font-semibold">Couldn&apos;t load your videos</p>
-            <p className="mt-0.5 truncate text-xs text-muted-foreground">{loadError}</p>
+            <p className="text-sm font-medium">Couldn&apos;t load your videos</p>
+            <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{loadError}</p>
           </div>
           <Button variant="outline" onClick={retry}>
             <RotateCw /> Try again
@@ -206,7 +242,7 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
       ) : projects === null ? (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[76px] rounded-xl" />
+            <Skeleton key={i} className="h-[88px] rounded-xl" />
           ))}
         </div>
       ) : isNew ? (
@@ -217,10 +253,10 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
       ) : (
         <>
           <section aria-label="Your stats" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat icon={Film} label="Videos" value={stats.videos} active={filter === "all"} onClick={() => setFilter("all")} />
-            <Stat icon={PenLine} label="In progress" value={stats.progress} active={filter === "progress"} onClick={() => setFilter(filter === "progress" ? "all" : "progress")} />
-            <Stat icon={CheckCircle2} label="Completed" value={stats.done} active={filter === "done"} onClick={() => setFilter(filter === "done" ? "all" : "done")} />
-            <Stat icon={Layers} label="Slides approved" value={stats.slides} />
+            <Stat label="Videos" value={stats.videos} active={filter === "all"} onClick={() => setFilter("all")} />
+            <Stat label="In progress" value={stats.progress} active={filter === "progress"} onClick={() => setFilter(filter === "progress" ? "all" : "progress")} />
+            <Stat label="Completed" value={stats.done} active={filter === "done"} onClick={() => setFilter(filter === "done" ? "all" : "done")} />
+            <Stat label="Slides approved" value={stats.slides} />
           </section>
 
           <div className="grid gap-6 lg:grid-cols-[1.5fr_1fr]">
@@ -235,32 +271,26 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
             <div className="flex flex-col gap-6">
               {continueWith ? (
                 <section data-enter aria-label="Continue editing" className="rounded-xl border bg-card p-5 opacity-0">
-                  <p className="text-xs font-medium text-muted-foreground">Continue editing</p>
-                  <p className="mt-2 truncate text-base font-semibold">{continueWith.title}</p>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {STAGE[continueWith.stage].label} · edited {ago(continueWith.updatedAt)}
+                  <p className="text-[13px] text-muted-foreground">Continue editing</p>
+                  <p className="mt-2 truncate text-[15px] font-medium">{continueWith.title}</p>
+                  <p className="mt-1 flex items-center gap-2 text-[13px] text-muted-foreground">
+                    <StageLabel stage={continueWith.stage} />
+                    <span aria-hidden>·</span>
+                    <span>edited {ago(continueWith.updatedAt)}</span>
                   </p>
-                  <div className="mt-4 flex items-center gap-3">
-                    <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                      <span
-                        className="block h-full rounded-full bg-gradient-to-r from-primary to-cyan-500"
-                        style={{ width: `${continueWith.slideCount ? (continueWith.approvedCount / continueWith.slideCount) * 100 : 0}%` }}
-                      />
-                    </span>
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {continueWith.approvedCount}/{continueWith.slideCount}
-                    </span>
+                  <div className="mt-4">
+                    <Filmstrip done={continueWith.approvedCount} total={continueWith.slideCount} size="lg" />
                   </div>
-                  <Button className="mt-4 w-full" onClick={() => onOpenProject(continueWith.id)}>
+                  <Button variant="outline" className="mt-4 w-full" onClick={() => onOpenProject(continueWith.id)}>
                     Continue <ArrowRight />
                   </Button>
                 </section>
               ) : (
                 <section data-enter aria-label="All caught up" className="rounded-xl border bg-card p-5 opacity-0">
-                  <p className="flex items-center gap-2 text-sm font-semibold">
-                    <CheckCircle2 className="size-4 text-emerald-500" /> All caught up
+                  <p className="flex items-center gap-2 text-[15px] font-medium">
+                    <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" /> All caught up
                   </p>
-                  <p className="mt-1 text-xs text-muted-foreground">Every video is complete. Describe a new one above whenever you&apos;re ready.</p>
+                  <p className="mt-1 text-[13px] text-muted-foreground">Every video is complete. Describe a new one above whenever you&apos;re ready.</p>
                 </section>
               )}
               <LibraryShelf registry={registry} onPick={onSearchLibrary} onOpenLibrary={() => onOpen("library")} />
@@ -342,18 +372,16 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
         takeFiles(e.dataTransfer.files);
       }}
       className={cn(
-        "relative overflow-hidden rounded-2xl border bg-card opacity-0 transition-[border-color,box-shadow] duration-300",
-        focused ? "border-primary/50 shadow-xl shadow-primary/10" : "hover:border-border/80",
-        dragging && "border-primary border-dashed shadow-xl shadow-primary/15",
+        "relative overflow-hidden rounded-2xl border bg-card opacity-0 transition-colors duration-150",
+        focused ? "border-foreground/25" : "hover:border-foreground/15",
+        dragging && "border-dashed border-primary",
       )}
     >
-      <div aria-hidden className={cn("pointer-events-none absolute -top-24 -right-16 size-64 rounded-full bg-primary/15 blur-3xl transition-opacity duration-500", focused ? "opacity-100" : "opacity-50")} />
-      <div className="relative flex flex-col gap-3 p-5 sm:p-6">
+      <div className="relative flex flex-col gap-4 p-5 sm:p-6">
         <div className="flex items-center gap-2">
-          <Sparkles className="size-4 text-primary" />
-          <h2 className="text-sm font-semibold">What do you want to make today?</h2>
-          <span className="ml-auto hidden items-center gap-1 text-[11px] text-muted-foreground sm:flex">
-            Press <Kbd>/</Kbd> to type
+          <h2 className="text-[15px] font-medium">New video</h2>
+          <span className="ml-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
+            <Kbd>/</Kbd> to type
           </span>
         </div>
 
@@ -383,7 +411,7 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-2">
           {TEMPLATES.map((t) => {
             const Icon = TEMPLATE_ICON[t.id];
             const on = template === t.id;
@@ -395,41 +423,41 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
                 title={t.description}
                 onClick={() => setTemplate(on ? null : t.id)}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-all duration-200 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-95",
-                  on ? "border-primary/60 bg-primary/15 text-foreground" : "text-muted-foreground hover:border-primary/30 hover:bg-accent hover:text-foreground",
+                  "flex h-8 items-center gap-2 rounded-lg border px-3 text-[13px] transition-[color,background-color,border-color,transform] duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.98]",
+                  on ? "border-primary/50 bg-primary/10 text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
                 )}
               >
-                <Icon className={cn("size-3.5", on && "text-primary")} /> {t.name}
+                <Icon className={cn("size-4", on && "text-primary")} /> {t.name}
               </button>
             );
           })}
           <button
             type="button"
             onClick={surprise}
-            className="group flex items-center gap-1.5 rounded-full px-3 py-1 text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="flex h-8 items-center gap-2 rounded-lg px-3 text-[13px] text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           >
-            <Dices className="size-3.5 transition-transform duration-300 group-hover:rotate-180" /> Surprise me
+            <Dices className="size-4" /> Surprise me
           </button>
         </div>
 
-        <div className="mt-1 flex flex-wrap items-center gap-2 border-t pt-3">
+        <div className="flex flex-wrap items-center gap-2 border-t pt-4">
           <input ref={fileRef} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => takeFiles(e.target.files)} />
           <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => fileRef.current?.click()}>
             <Upload /> Upload slides or images
           </Button>
-          <span className="hidden text-[11px] text-muted-foreground sm:inline">or drop them here</span>
-          <span className="ml-auto hidden items-center gap-1 text-[11px] text-muted-foreground md:flex">
+          <span className="hidden text-xs text-muted-foreground sm:inline">or drop them here</span>
+          <span className="ml-auto hidden items-center gap-1 text-xs text-muted-foreground md:flex">
             <Kbd>Enter</Kbd> to start · <Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> new line
           </span>
-          <Button onClick={submit} disabled={!prompt.trim()} className="shadow-md shadow-primary/25">
-            <Wand2 /> Plan my video
+          <Button size="lg" className="px-4" onClick={submit} disabled={!prompt.trim()}>
+            Plan my video <ArrowRight />
           </Button>
         </div>
       </div>
       {dragging && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/70 backdrop-blur-sm">
           <p className="flex items-center gap-2 text-sm font-medium text-primary">
-            <Upload className="size-4" /> Drop to animate your slides
+            <Upload className="size-4" /> Drop files to start
           </p>
         </div>
       )}
@@ -452,27 +480,22 @@ function useCountUp(value: number) {
   return still ? value : shown;
 }
 
-function Stat({ icon: Icon, label, value, active, onClick }: { icon: LucideIcon; label: string; value: number; active?: boolean; onClick?: () => void }) {
+function Stat({ label, value, active, onClick }: { label: string; value: number; active?: boolean; onClick?: () => void }) {
   const shown = useCountUp(value);
   const body = (
     <>
-      <span className={cn("flex size-10 items-center justify-center rounded-lg transition-colors", active ? "bg-primary/15 text-primary" : "bg-muted text-muted-foreground")}>
-        <Icon className="size-[18px]" />
-      </span>
-      <span className="text-left">
-        <span className="block text-xl font-semibold tabular-nums">{shown}</span>
-        <span className="block text-xs text-muted-foreground">{label}</span>
-      </span>
+      <span className="block text-[13px] text-muted-foreground">{label}</span>
+      <span className="mt-2 block text-[28px] leading-none font-medium tabular-nums">{shown}</span>
     </>
   );
-  const cls = "flex items-center gap-3.5 rounded-xl border bg-card px-4 py-3.5 opacity-0";
+  const cls = "block rounded-xl border bg-card px-5 py-4 text-left opacity-0";
   return onClick ? (
     <button
       data-enter
       onClick={onClick}
       aria-pressed={!!active}
       title={`Show ${label.toLowerCase()}`}
-      className={cn(cls, "transition-[border-color,transform] duration-200 hover:-translate-y-0.5 hover:border-primary/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none", active && "border-primary/50")}
+      className={cn(cls, "transition-colors duration-150 hover:border-foreground/20 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none", active && "border-foreground/25 bg-accent/40")}
     >
       {body}
     </button>
@@ -541,7 +564,7 @@ function YourVideos({
   return (
     <section data-enter aria-label="Your videos" className="flex flex-col self-start rounded-xl border bg-card opacity-0">
       <header className="flex flex-wrap items-center gap-3 border-b px-5 py-3">
-        <h2 className="text-sm font-semibold">Your videos</h2>
+        <h2 className="text-[15px] font-medium">Your videos</h2>
         <div role="tablist" aria-label="Filter videos" className="flex rounded-lg bg-muted p-0.5 text-xs">
           {(
             [
@@ -562,33 +585,29 @@ function YourVideos({
           ))}
         </div>
         <div className="relative ml-auto w-full sm:w-44">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input aria-label="Search your videos" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} className="h-8 pl-8 text-xs" />
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input aria-label="Search your videos" placeholder="Search" value={query} onChange={(e) => setQuery(e.target.value)} className="h-8 pl-8 text-[13px]" />
           {query && (
             <button aria-label="Clear search" onClick={() => setQuery("")} className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground">
-              <X className="size-3.5" />
+              <X className="size-4" />
             </button>
           )}
         </div>
       </header>
 
       <ul className="flex flex-col p-2">
-        {!shown.length && <li className="px-3 py-8 text-center text-xs text-muted-foreground">{q ? `No videos match “${query}”.` : filter === "done" ? "No completed videos yet." : "Nothing in progress."}</li>}
+        {!shown.length && <li className="px-3 py-8 text-center text-[13px] text-muted-foreground">{q ? `No videos match “${query}”` : filter === "done" ? "No completed videos yet" : "Nothing in progress"}</li>}
         {shown.slice(0, 8).map((p) => {
-          const pct = p.slideCount ? Math.round((p.approvedCount / p.slideCount) * 100) : 0;
           return (
-            <li key={p.id} className="group relative flex items-center gap-1 rounded-lg transition-colors hover:bg-accent/60">
+            <li key={p.id} className="group relative flex items-center gap-1 rounded-lg transition-colors duration-150 hover:bg-accent/60">
               {renaming === p.id ? (
                 <form
-                  className="flex flex-1 items-center gap-3 px-3 py-2"
+                  className="flex h-14 flex-1 items-center gap-3 px-3"
                   onSubmit={(e) => {
                     e.preventDefault();
                     void rename(p, new FormData(e.currentTarget).get("title") as string);
                   }}
                 >
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                    <PenLine className="size-4" />
-                  </span>
                   <Input
                     name="title"
                     defaultValue={p.title}
@@ -602,24 +621,20 @@ function YourVideos({
                   />
                 </form>
               ) : (
-                <button onClick={() => onOpenProject(p.id)} className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-3 py-2.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary transition-transform duration-200 group-hover:scale-105">
-                    {busyId === p.id ? <Loader2 className="size-4 animate-spin" /> : <Clapperboard className="size-4" />}
-                  </span>
+                <button onClick={() => onOpenProject(p.id)} className="flex h-14 min-w-0 flex-1 items-center gap-4 rounded-lg px-3 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-sm font-medium">{p.title}</span>
-                    <span className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
-                      <span className={cn("rounded px-1.5 py-px text-[10px] font-medium", STAGE[p.stage].tone)}>{STAGE[p.stage].label}</span>
+                    <span className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium">{p.title}</span>
+                      {busyId === p.id && <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />}
+                    </span>
+                    <span className="mt-1 flex items-center gap-2 text-[13px] text-muted-foreground">
+                      <StageLabel stage={p.stage} />
+                      <span aria-hidden>·</span>
                       <span>{ago(p.updatedAt)}</span>
                     </span>
                   </span>
-                  <span className="hidden w-24 shrink-0 flex-col items-end gap-1 sm:flex">
-                    <span className="text-[11px] text-muted-foreground tabular-nums">
-                      {p.approvedCount}/{p.slideCount} slides
-                    </span>
-                    <span className="h-1 w-full overflow-hidden rounded-full bg-muted">
-                      <span className="block h-full rounded-full bg-primary transition-[width] duration-700" style={{ width: `${pct}%` }} />
-                    </span>
+                  <span className="hidden shrink-0 sm:flex">
+                    <Filmstrip done={p.approvedCount} total={p.slideCount} />
                   </span>
                 </button>
               )}
@@ -647,7 +662,7 @@ function YourVideos({
             </li>
           );
         })}
-        {shown.length > 8 && <li className="px-3 pt-1 pb-2 text-[11px] text-muted-foreground">+ {shown.length - 8} more — search to find them</li>}
+        {shown.length > 8 && <li className="px-3 pt-1 pb-2 text-xs text-muted-foreground">{shown.length - 8} more · search to find them</li>}
       </ul>
 
       <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
@@ -686,15 +701,15 @@ function LibraryShelf({ registry, onPick, onOpenLibrary }: { registry: Registry 
   return (
     <section data-enter aria-label="From the library" className="rounded-xl border bg-card opacity-0">
       <header className="flex items-center gap-2 border-b px-5 py-3">
-        <h2 className="text-sm font-semibold">From the library</h2>
-        <Button variant="ghost" size="icon" className="size-7 text-muted-foreground" aria-label="Show other components" title="Shuffle" onClick={() => setSeed((s) => s + 1)}>
-          <Shuffle className="size-3.5" />
+        <h2 className="text-[15px] font-medium">From the library</h2>
+        <Button variant="ghost" size="icon" className="size-8 text-muted-foreground" aria-label="Show other components" title="Shuffle" onClick={() => setSeed((s) => s + 1)}>
+          <Shuffle className="size-4" />
         </Button>
-        <Button variant="ghost" size="sm" className="-mr-2 ml-auto h-7 text-primary hover:text-primary" onClick={onOpenLibrary}>
+        <Button variant="ghost" size="sm" className="-mr-2 ml-auto h-8 text-[13px] text-muted-foreground" onClick={onOpenLibrary}>
           View all <ArrowRight />
         </Button>
       </header>
-      <div className="flex gap-1 overflow-x-auto px-4 pt-3 [scrollbar-width:none]" role="tablist" aria-label="Library shelf">
+      <div className="flex gap-1 overflow-x-auto px-4 pt-4 [scrollbar-width:none]" role="tablist" aria-label="Library shelf">
         {SHELVES.map((s) => (
           <button
             key={s.id}
@@ -705,8 +720,8 @@ function LibraryShelf({ registry, onPick, onOpenLibrary }: { registry: Registry 
               setSeed(0);
             }}
             className={cn(
-              "shrink-0 rounded-full px-2.5 py-1 text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
-              shelf === s.id ? "bg-primary/15 font-medium text-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+              "h-7 shrink-0 rounded-md px-2.5 text-xs transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+              shelf === s.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
             )}
           >
             {s.label}
@@ -716,22 +731,22 @@ function LibraryShelf({ registry, onPick, onOpenLibrary }: { registry: Registry 
       <ul className="grid grid-cols-2 gap-3 p-4">
         {!registry && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="aspect-video rounded-lg" />)}
         {picks.map((c) => (
-          <li key={c.id} className="animate-in fade-in zoom-in-95 duration-300 motion-reduce:animate-none">
+          <li key={c.id} className="animate-in fade-in duration-300 motion-reduce:animate-none">
             <button onClick={() => onPick(c.name)} className="group block w-full text-left focus-visible:outline-none" title={c.description}>
-              <span className="relative block aspect-video overflow-hidden rounded-lg border bg-muted transition-[border-color,box-shadow] duration-200 group-hover:border-primary/40 group-hover:shadow-md group-hover:shadow-primary/10 group-focus-visible:ring-2 group-focus-visible:ring-ring">
+              <span className="relative block aspect-video overflow-hidden rounded-lg border bg-muted transition-colors duration-150 group-hover:border-foreground/25 group-focus-visible:ring-2 group-focus-visible:ring-ring">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   src={`/remocn-thumbs/${c.id.slice("remocn.".length)}.jpg`}
                   alt=""
                   loading="lazy"
                   onError={() => fail(c.id)}
-                  className="size-full object-cover transition-transform duration-300 group-hover:scale-105 motion-reduce:group-hover:scale-100"
+                  className="size-full object-cover"
                 />
-                <span className="absolute inset-x-0 bottom-0 flex items-center gap-1 bg-gradient-to-t from-black/70 to-transparent px-2 pt-4 pb-1.5 text-[10px] text-white opacity-0 transition-opacity group-hover:opacity-100">
-                  <Search className="size-3" /> Open in library
+                <span className="absolute inset-x-0 bottom-0 flex items-center gap-1.5 bg-gradient-to-t from-black/70 to-transparent px-2 pt-4 pb-1.5 text-xs text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100">
+                  <Search className="size-3.5" /> Open in library
                 </span>
               </span>
-              <span className="mt-1.5 block truncate text-xs text-muted-foreground group-hover:text-foreground">{c.name}</span>
+              <span className="mt-2 block truncate text-[13px] text-muted-foreground transition-colors duration-150 group-hover:text-foreground">{c.name}</span>
             </button>
           </li>
         ))}
@@ -744,14 +759,14 @@ function HowItWorks() {
   const steps: { icon: LucideIcon; title: string; body: string }[] = [
     { icon: MessageSquareText, title: "Describe your video", body: "Type an idea above, or drop in a deck, PDF or screenshots." },
     { icon: ListChecks, title: "Approve the outline", body: "The AI director drafts one beat per slide for you to adjust." },
-    { icon: Wand2, title: "Review each slide", body: "Approve it or ask for changes in plain words, then export one HTML file." },
+    { icon: CircleCheck, title: "Review each slide", body: "Approve it or ask for changes in plain words, then export one HTML file." },
   ];
   return (
     <section data-enter aria-label="How it works" className="self-start rounded-xl border bg-card p-5 opacity-0">
-      <h2 className="text-sm font-semibold">Your first video in three steps</h2>
+      <h2 className="text-[15px] font-medium">Your first video in three steps</h2>
       <ol className="mt-4 flex flex-col gap-4">
         {steps.map((s, i) => (
-          <li key={s.title} className="flex items-start gap-3.5">
+          <li key={s.title} className="flex items-start gap-3">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border bg-background">
               <s.icon className="size-4 text-muted-foreground" />
             </span>
@@ -759,13 +774,13 @@ function HowItWorks() {
               <span className="block text-sm font-medium">
                 {i + 1}. {s.title}
               </span>
-              <span className="block text-xs leading-relaxed text-muted-foreground">{s.body}</span>
+              <span className="mt-0.5 block text-[13px] leading-5 text-muted-foreground">{s.body}</span>
             </span>
           </li>
         ))}
       </ol>
-      <p className="mt-5 flex items-center gap-1.5 text-xs text-muted-foreground">
-        <Plus className="size-3.5" /> Tip: press <Kbd>/</Kbd> to jump to the box above.
+      <p className="mt-5 flex items-center gap-1.5 text-[13px] text-muted-foreground">
+        Press <Kbd>/</Kbd> to jump to the box above
       </p>
     </section>
   );
@@ -790,14 +805,14 @@ function EarlierVideos({ videos, onAdd }: { videos: ProjectSummary[]; onAdd: (id
 
   return (
     <section data-enter aria-label="Earlier videos" className="flex flex-wrap items-center gap-4 rounded-xl border border-dashed bg-card/60 px-5 py-4 opacity-0">
-      <span className="flex size-10 items-center justify-center rounded-lg bg-amber-500/10 text-amber-500">
-        <History className="size-5" />
+      <span className="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+        <History className="size-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className="text-sm font-semibold">
+        <p className="text-sm font-medium">
           {videos.length} earlier video{videos.length === 1 ? "" : "s"} found
         </p>
-        <p className="mt-0.5 text-xs text-muted-foreground">Made before sign-in, so they aren&apos;t linked to an account yet. Add the ones that are yours to see them here.</p>
+        <p className="mt-0.5 text-[13px] text-muted-foreground">Made before sign-in, so they aren&apos;t linked to an account yet. Add the ones that are yours to see them here.</p>
       </div>
       <div className="flex gap-2">
         <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => setHidden(true)}>
@@ -805,6 +820,7 @@ function EarlierVideos({ videos, onAdd }: { videos: ProjectSummary[]; onAdd: (id
         </Button>
         <Button
           size="sm"
+          variant="outline"
           onClick={() => {
             setPicked(new Set(videos.map((v) => v.id)));
             setOpen(true);
@@ -831,11 +847,14 @@ function EarlierVideos({ videos, onAdd }: { videos: ProjectSummary[]; onAdd: (id
                   <input type="checkbox" className="size-4 shrink-0 accent-[var(--color-primary)]" checked={picked.has(v.id)} onChange={() => toggle(v.id)} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{v.title}</span>
-                    <span className="mt-0.5 flex items-center gap-2 text-xs text-muted-foreground">
-                      <span className={cn("rounded px-1.5 py-px text-[10px] font-medium", STAGE[v.stage].tone)}>{STAGE[v.stage].label}</span>
+                    <span className="mt-0.5 flex items-center gap-2 text-[13px] text-muted-foreground">
+                      <StageLabel stage={v.stage} />
+                      <span aria-hidden>·</span>
                       <span>
-                        {v.approvedCount}/{v.slideCount} slides · {ago(v.updatedAt)}
+                        <span className="font-mono text-xs tabular-nums">{v.approvedCount}/{v.slideCount}</span> slides
                       </span>
+                      <span aria-hidden>·</span>
+                      <span>{ago(v.updatedAt)}</span>
                     </span>
                   </span>
                 </label>
