@@ -3,6 +3,7 @@ import type { StartOptions } from "@backend/lib/start-options";
 import type { VoiceSettings } from "@backend/lib/voice/voices";
 import type { ComponentMeta, FrameworkInfo, Primitive } from "@backend/runtime/registry";
 import type { Theme } from "@backend/runtime/themes";
+import type { UsageSummary } from "@backend/lib/usage-types";
 import { claimProject, ownedProjectIds, projectIdsOfAnyAccount } from "@/lib/auth";
 
 export class ApiError extends Error {
@@ -79,6 +80,21 @@ export interface LlmSettings {
 }
 export type LlmSettingsPatch = Partial<{ provider: LlmProvider; anthropicApiKey: string; anthropicModel: string; openaiApiKey: string; openaiModel: string; groqApiKey: string; groqModel: string }>;
 
+export type StockProvider = "pixabay" | "pexels";
+/** Stock background videos from Pixabay / Pexels (keys never come back to the browser). */
+export interface StockSettings {
+  /** the library in use has a key */
+  hasKey: boolean;
+  /** the library searches use (null: no key yet) */
+  provider: StockProvider | null;
+  /** which libraries have a key */
+  keys: Record<StockProvider, boolean>;
+  /** the key in use: saved in the app, or from an environment variable (can't be removed here) */
+  keySource: "app" | "env" | null;
+  /** new slides get the background video their outline asked for */
+  auto: boolean;
+}
+
 export interface Registry {
   frameworks: FrameworkInfo[];
   components: ComponentMeta[];
@@ -108,6 +124,11 @@ export const api = {
   llmSettings: () => request("/api/llm/settings", { cache: "no-store" }).then(json<LlmSettings>),
   saveLlmSettings: (body: LlmSettingsPatch) =>
     request("/api/llm/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<LlmSettings>),
+  /** tokens used and money spent on the selected model, and what's left of the starting credit */
+  usage: () => request("/api/llm/usage", { cache: "no-store" }).then(json<UsageSummary>),
+  /** the account's balance right now (USD); spending is counted from this moment. null removes it */
+  setCredit: (creditUsd: number | null) =>
+    request("/api/llm/usage", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ creditUsd }) }).then(json<UsageSummary>),
   validateLlmKey: (body: { provider: Exclude<LlmProvider, "local">; apiKey?: string; model?: string }) =>
     post("/api/llm/validate", body).then(json<{ ok: boolean; error: string | null; reachable: boolean; model: string }>),
   /** the signed-in user's projects only (ownership is recorded client-side until SSO — see lib/auth.ts) */
@@ -150,6 +171,19 @@ export const api = {
   remove: (id: string) => request(`/api/projects/${id}`, { method: "DELETE" }).then(json<void>),
   approveOutline: (id: string) => post(`/api/projects/${id}/outline/approve`).then(json<Project>),
   approveSlide: (id: string, index: number) => post(`/api/projects/${id}/slides/${index}/approve`).then(json<Project>),
+  stockSettings: () => request("/api/stock/settings", { cache: "no-store" }).then(json<StockSettings>),
+  /** `provider` + `apiKey` saves that library's key ("" removes it; a new key is checked first); `provider` alone switches library */
+  saveStockSettings: (body: { provider?: StockProvider; apiKey?: string; auto?: boolean }) =>
+    request("/api/stock/settings", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<StockSettings>),
+  /** upload your own video as a slide's background (`duration`: seconds, as measured by the browser) */
+  uploadBackdrop: (id: string, index: number, file: File, duration?: number) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    if (duration) fd.append("duration", String(duration));
+    return request(`/api/projects/${id}/slides/${index}/backdrop`, { method: "PUT", body: fd }).then(json<Project>);
+  },
+  /** take the background video off a slide */
+  removeBackdrop: (id: string, index: number) => request(`/api/projects/${id}/slides/${index}/backdrop`, { method: "DELETE" }).then(json<Project>),
   patchSlide: (id: string, index: number, body: { text?: SlideTextPatch; animations?: Record<string, string>; layout?: string; duration?: number; style?: string; card?: string | null }) =>
     request(`/api/projects/${id}/slides/${index}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
   /** what the Director agent remembers about a project */

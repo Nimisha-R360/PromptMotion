@@ -1,6 +1,8 @@
 import "server-only";
 import { CancelledError, currentSignal, throwIfCancelled } from "@agents/cancel";
 import { activeCloud, AUX_MODELS, cloudChat, describeProviderError, isProviderUnavailable, PROVIDER_NAME, recordCloudResult, verifyCloud, type LlmProvider } from "@agents/llm-providers";
+import { recordUsage } from "@agents/usage";
+import type { UsagePurpose } from "@backend/lib/usage-types";
 
 /**
  * Client for the local llama.cpp model (OpenAI-compatible API: llama-cpp-python server or native llama-server).
@@ -127,6 +129,8 @@ export interface ChatJsonOptions {
   signal?: AbortSignal;
   /** background work (memory): use the provider's cheaper model (AUX_MODELS) instead of the selected one */
   aux?: boolean;
+  /** what the call is for (recorded with its token usage) */
+  purpose?: UsagePurpose;
 }
 
 /**
@@ -167,7 +171,7 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
     if ((e as Error).name === "TimeoutError") throw new Error("The local model timed out.");
     throw new LlmUnavailableError(`Local model is not reachable at ${LLM_BASE_URL}`);
   }
-  let body: { choices?: { message?: { content?: string } }[]; usage?: { completion_tokens?: number } };
+  let body: { choices?: { message?: { content?: string } }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
   try {
     if (!res.ok) throw new LlmUnavailableError(`Local model error: HTTP ${res.status} ${(await res.text().catch(() => "")).slice(0, 200)}`);
     body = await res.json();
@@ -175,6 +179,11 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
     state.inflight--;
   }
   const text = body.choices?.[0]?.message?.content ?? "";
+  // free, but counted: a reply shows its tokens on the local model too
+  await recordUsage(
+    { provider: "local", model: LLM_MODEL.split(/[\\/]/).pop() || "local", purpose: opts.purpose ?? "other" },
+    { input: body.usage?.prompt_tokens ?? 0, cached: 0, output: body.usage?.completion_tokens ?? 0 },
+  );
   state.lastSystem = opts.system; // this system prompt is now in llama.cpp's KV cache
   opts.onProgress?.(body.usage?.completion_tokens ?? 0, text);
   return parseJsonLoose<T>(text);
@@ -201,7 +210,7 @@ async function cloudChatJson<T>(cloud: NonNullable<Awaited<ReturnType<typeof act
   try {
     out = await cloudChat(
       { ...cloud, apiKey: cloud.apiKey },
-      { system: opts.system, messages: opts.history ?? [{ role: "user", content: opts.user }], schema: opts.schema, signal },
+      { system: opts.system, messages: opts.history ?? [{ role: "user", content: opts.user }], schema: opts.schema, signal, purpose: opts.purpose },
     );
     recordCloudResult({ ...cloud, apiKey: cloud.apiKey }, null);
   } catch (e) {

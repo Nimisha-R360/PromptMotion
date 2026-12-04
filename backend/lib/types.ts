@@ -24,6 +24,8 @@ export interface SlideBrief {
   images?: string[];
   /** true when content is fixed (uploaded slides): the designer must not rewrite it */
   locked?: boolean;
+  /** a few words for a stock video behind this slide (from the outline), e.g. "solar panels on a roof" */
+  footage?: string;
 }
 
 /** Text edits typed by the user (click-to-edit). Each field present replaces the slide's text exactly. */

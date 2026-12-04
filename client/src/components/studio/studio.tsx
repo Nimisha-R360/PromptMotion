@@ -15,6 +15,7 @@ import { LibraryPanel, type LibraryCategory } from "./library-panel";
 import { PreviewPanel } from "./preview-panel";
 import { ChatFolded, ChatPanel } from "./chat-panel";
 import { ModelStatus } from "./model-status";
+import { UsageChip } from "./usage-chip";
 import { CommandPalette, MOD, ShortcutsDialog } from "./command-palette";
 import { ExportMenu } from "./export-menu";
 import { PanelShell, ToolRail, type PanelId } from "./tool-rail";
@@ -24,6 +25,8 @@ import { VoicePanel } from "./voice-panel";
 import { HomeRail, type HomeRailActions } from "@/components/shell/home-rail";
 import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
+import { FootagePanel } from "./footage-panel";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 /** true while the user is typing somewhere, so single-key shortcuts don't steal their keystrokes */
 const typing = (t: EventTarget | null) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || !!t.closest("[role=dialog],[role=listbox],[role=menu]"));
@@ -70,6 +73,8 @@ export function Studio({
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** stock-video settings (Pixabay key, auto-pick) as a dialog: the Footage panel isn't on the start screen */
+  const [stockOpen, setStockOpen] = useState(false);
   const [toDelete, setToDelete] = useState<{ id: string; title: string } | null>(null);
   const { resolvedTheme, setTheme } = useTheme();
   // the side panel the tool rail opened (one at a time), the library's open category, and the chat column
@@ -124,7 +129,7 @@ export function Studio({
   const project = studio.project;
   const currentSpec = project?.slides[studio.previewIndex]?.spec ?? null;
   // without an open video only the library makes sense
-  const shownPanel = panel && (project || panel === "library") ? panel : null;
+  const shownPanel = panel && (project || panel === "library" || panel === "footage") ? panel : null;
 
   // keep the browser tab title in step with the open video
   useEffect(() => {
@@ -217,6 +222,11 @@ export function Studio({
         />
       ),
     },
+    footage: {
+      title: "Background video",
+      subtitle: currentSpec ? slideLabel : undefined,
+      body: <FootagePanel key={`${project?.id ?? ""}:${studio.previewIndex}:${currentSpec?.backdrop?.src ?? ""}`} studio={studio} index={studio.previewIndex} />,
+    },
     voice: {
       title: "Voiceover",
       subtitle: slideLabel,
@@ -232,6 +242,8 @@ export function Studio({
   // model status, export and the ⋯ menu: in the editor's header, or in the start screen's title row
   const tools = (
     <>
+          {/* refreshed after every AI action: the busy state ends, or a reply arrives */}
+          <UsageChip provider={llm?.provider} refreshKey={`${project?.id}:${studio.busy ? 1 : 0}:${project?.messages.length ?? 0}`} />
           <ModelStatus llm={llm} busy={studio.busy} onSettingsSaved={() => setLlmRefresh((n) => n + 1)} settingsOpen={settingsOpen} onSettingsOpenChange={setSettingsOpen} />
           {project && <ExportMenu project={project} />}
           <DropdownMenu>
@@ -246,6 +258,9 @@ export function Studio({
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
                 <Cpu /> AI model settings
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setStockOpen(true)}>
+                <Clapperboard /> Stock videos (Pixabay key)
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setTheme(resolvedTheme === "dark" ? "light" : "dark")}>
                 {resolvedTheme === "dark" ? <Sun /> : <Moon />} {resolvedTheme === "dark" ? "Light mode" : "Dark mode"}
@@ -359,7 +374,7 @@ export function Studio({
         {startScreen ? (
           <HomeRail page="studio" session={session!} actions={railActions} onHome={onHome!} onStudio={() => studio.openProject(null)} onSignOut={onSignOut!} />
         ) : (
-          <ToolRail active={shownPanel} onPick={setPanel} hasProject={!!project} hasSlide={!!currentSpec} onNew={() => studio.openProject(null)} />
+          <ToolRail active={shownPanel} onPick={setPanel} hasProject={!!project} hasSlide={!!currentSpec} onNew={() => studio.openProject(null)} onHome={onHome} />
         )}
         {!startScreen && shownPanel && (
           <PanelShell title={panelView[shownPanel].title} subtitle={panelView[shownPanel].subtitle} onClose={() => setPanel(null)}>
@@ -389,6 +404,16 @@ export function Studio({
         onDeleteProject={setToDelete}
       />
       <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+      <Dialog open={stockOpen} onOpenChange={setStockOpen}>
+        <DialogContent className="flex max-h-[85dvh] flex-col gap-0 p-0 sm:max-w-sm">
+          <DialogHeader className="border-b px-4 py-3">
+            <DialogTitle>Stock videos</DialogTitle>
+            <DialogDescription>Free clips the AI picks for your slides from its keywords.</DialogDescription>
+          </DialogHeader>
+          {/* no slide: only the library key and the auto-pick switch */}
+          <FootagePanel studio={studio} index={-1} settingsOnly />
+        </DialogContent>
+      </Dialog>
       <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>

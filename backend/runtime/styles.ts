@@ -8,6 +8,10 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:var(-
 .pm-bg,.pm-decor,.pm-fill{position:absolute;inset:0;pointer-events:none}
 .pm-bg{background:radial-gradient(1400px 900px at 80% 0%, var(--pm-bg2), transparent 70%), var(--pm-bg);overflow:hidden}
 .pm-decor{z-index:1;overflow:hidden}
+.pm-backdrop{position:absolute;inset:0;overflow:hidden;pointer-events:none;background:var(--pm-bg)}
+.pm-backdrop video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.02);transform-origin:50% 50%;will-change:transform}
+.pm-with-backdrop .pm-title,.pm-with-backdrop .pm-sub,.pm-with-backdrop .pm-body,.pm-with-backdrop .pm-kicker{text-shadow:0 2px 28px color-mix(in srgb,var(--pm-bg) 75%,transparent),0 1px 3px color-mix(in srgb,var(--pm-bg) 55%,transparent)}
+.pm-backdrop::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,color-mix(in srgb,var(--pm-bg) 52%,transparent),color-mix(in srgb,var(--pm-bg) 70%,transparent)),radial-gradient(130% 100% at 50% 50%,transparent 35%,color-mix(in srgb,var(--pm-bg) 60%,transparent))}
 .pm-decor svg,.pm-bg svg{position:absolute;inset:0;width:100%;height:100%}
 .pm-content{position:absolute;inset:0;z-index:2;padding:120px 150px;display:flex;flex-direction:column;justify-content:center;gap:28px}
 .pm-title{font-family:var(--pm-display);font-weight:700;line-height:1.04;letter-spacing:-0.02em;margin:0;max-width:1500px;text-wrap:balance}

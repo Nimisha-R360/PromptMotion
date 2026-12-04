@@ -75,7 +75,8 @@ export async function safeMedia(data: Buffer, claimed: string): Promise<{ data: 
   return { data, mime: real };
 }
 
-export async function saveAsset(projectId: string, data: Buffer, mime: string, name = ""): Promise<string> {
+/** `source`: where the file came from when it isn't the user's own upload (e.g. "pixabay" for a stock clip). */
+export async function saveAsset(projectId: string, data: Buffer, mime: string, name = "", source?: string): Promise<string> {
   // every stored image / video clip is checked (and SVGs converted) — the voiceover audio is made by the app itself
   if (mime.startsWith("image/") || mime.startsWith("video/")) ({ data, mime } = await safeMedia(data, mime));
   const ext = Object.entries({ ...IMAGE_MIME, ...VIDEO_MIME, ...AUDIO_MIME }).find(([, m]) => m === mime)?.[0] ?? "bin";
@@ -84,15 +85,23 @@ export async function saveAsset(projectId: string, data: Buffer, mime: string, n
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${id}.${ext}`);
   await fs.promises.writeFile(file, data);
-  await exec(`INSERT INTO assets (id, project_id, mime, file, bytes, name) VALUES ($1, $2, $3, $4, $5, $6)`, [id, projectId, mime, file, data.length, name.slice(0, 200)]);
+  await exec(`INSERT INTO assets (id, project_id, mime, file, bytes, name, source) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [
+    id,
+    projectId,
+    mime,
+    file,
+    data.length,
+    name.slice(0, 200),
+    source ?? null,
+  ]);
   return `asset:${id}`;
 }
 
 
-/** Images / video clips uploaded to a project (attached in the chat, or from an uploaded deck). */
+/** Images / video clips uploaded to a project (attached in the chat, or from an uploaded deck). Stock clips aren't the user's. */
 export async function listMedia(projectId: string): Promise<MediaAsset[]> {
   const rows = await query<{ id: string; name: string; mime: string; bytes: number }>(
-    `SELECT id, name, mime, bytes FROM assets WHERE project_id = $1 AND (mime LIKE 'image/%' OR mime LIKE 'video/%') ORDER BY seq`,
+    `SELECT id, name, mime, bytes FROM assets WHERE project_id = $1 AND source IS NULL AND (mime LIKE 'image/%' OR mime LIKE 'video/%') ORDER BY seq`,
     [projectId],
   );
   return rows
@@ -107,15 +116,47 @@ export async function assetFile(projectId: string, assetId: string): Promise<{ m
 }
 
 const dataUriCache = new Map<string, string>();
-async function assetDataUri(ref: string, projectId: string): Promise<string | undefined> {
+/** `cache: false` for large files (stock videos): they are read again on each export instead of kept in memory. */
+async function assetDataUri(ref: string, projectId: string, cache = true): Promise<string | undefined> {
   const id = ref.slice("asset:".length);
   if (dataUriCache.has(id)) return dataUriCache.get(id);
   const row = await one<{ mime: string; file: string }>(`SELECT mime, file FROM assets WHERE id = $1 AND project_id = $2`, [id, projectId]);
   if (!row || !fs.existsSync(row.file)) return undefined;
-  const uri = `data:${row.mime};base64,${fs.readFileSync(row.file).toString("base64")}`;
+  const uri = `data:${row.mime};base64,${(await fs.promises.readFile(row.file)).toString("base64")}`;
+  if (!cache) return uri;
   if (dataUriCache.size > 200) dataUriCache.clear();
   dataUriCache.set(id, uri);
   return uri;
+}
+
+/** Address of a stored file on this server (the studio preview streams a stock video instead of inlining it). */
+async function assetUrl(ref: string, projectId: string): Promise<string | undefined> {
+  const id = ref.slice("asset:".length);
+  const row = await one<{ file: string }>(`SELECT file FROM assets WHERE id = $1 AND project_id = $2`, [id, projectId]);
+  return row && fs.existsSync(row.file) ? `/api/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(id)}` : undefined;
+}
+
+/** A stored file's type, name and origin (null `source` = the user's own upload). */
+export async function assetInfo(projectId: string, ref: string): Promise<{ mime: string; name: string; source: string | null } | undefined> {
+  if (!ref.startsWith("asset:")) return undefined;
+  const row = await one<{ mime: string; name: string; source: string | null }>(`SELECT mime, name, source FROM assets WHERE id = $1 AND project_id = $2`, [
+    ref.slice("asset:".length),
+    projectId,
+  ]);
+  return row ?? undefined;
+}
+
+/**
+ * Remove a file the app stored for a background video (a stock clip, or a video uploaded as a background).
+ * The user's own media (attached in the chat) is never removed this way: it stays in their media list.
+ */
+export async function deleteBackdropAsset(projectId: string, ref: string | undefined) {
+  if (!ref?.startsWith("asset:")) return;
+  const id = ref.slice("asset:".length);
+  const row = await one<{ file: string }>(`DELETE FROM assets WHERE id = $1 AND project_id = $2 AND source IS NOT NULL RETURNING file`, [id, projectId]);
+  if (!row) return;
+  fs.rmSync(row.file, { force: true });
+  dataUriCache.delete(id);
 }
 
 /** Remove one stored asset (e.g. a voiceover replaced by a new recording). */
@@ -128,15 +169,20 @@ export async function deleteAsset(projectId: string, ref: string | undefined) {
   dataUriCache.delete(id);
 }
 
-/** Inline uploaded images and voiceover audio so the exported HTML is fully standalone. */
-export async function resolveAssets(spec: SlideSpec, projectId: string): Promise<SlideSpec> {
+/**
+ * Inline uploaded images, voiceover audio and background videos so the exported HTML is fully standalone.
+ * `linkVideo`: the background video is streamed from this server instead (studio preview: the page stays small).
+ */
+export async function resolveAssets(spec: SlideSpec, projectId: string, opts: { linkVideo?: boolean } = {}): Promise<SlideSpec> {
   const isRef = (x?: string) => !!x?.startsWith("asset:");
-  if (!isRef(spec.image) && !spec.images?.some(isRef) && !isRef(spec.voice?.src)) return spec;
+  if (!isRef(spec.image) && !spec.images?.some(isRef) && !isRef(spec.voice?.src) && !isRef(spec.backdrop?.src)) return spec;
   const resolve = async (x: string) => (isRef(x) ? assetDataUri(x, projectId) : x);
-  const [voiceSrc, image, images] = await Promise.all([
+  const backdropSrc = async (x: string) => (!isRef(x) ? x : opts.linkVideo ? assetUrl(x, projectId) : assetDataUri(x, projectId, false));
+  const [voiceSrc, image, images, videoSrc] = await Promise.all([
     spec.voice ? resolve(spec.voice.src) : undefined,
     spec.image ? resolve(spec.image) : undefined,
     spec.images ? Promise.all(spec.images.map(resolve)) : undefined,
+    spec.backdrop ? backdropSrc(spec.backdrop.src) : undefined,
   ]);
   return {
     ...spec,
@@ -144,6 +190,8 @@ export async function resolveAssets(spec: SlideSpec, projectId: string): Promise
     ...(images ? { images: images.filter((x): x is string => !!x) } : {}),
     // a recording whose file is gone is left out (the slide plays silently)
     voice: spec.voice && voiceSrc ? { ...spec.voice, src: voiceSrc } : undefined,
+    // … and so is a background video
+    backdrop: spec.backdrop && videoSrc ? { ...spec.backdrop, src: videoSrc } : undefined,
   };
 }
 

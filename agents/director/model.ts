@@ -178,6 +178,7 @@ export class LocalGrammarModel extends Model<LocalGrammarModelConfig> {
     if (!specs.length) {
       // plain text turn (not used by the director, kept for completeness)
       const out = await chatJson<{ text: string }>({
+        purpose: "director",
         system,
         user: "",
         history,
@@ -192,6 +193,7 @@ export class LocalGrammarModel extends Model<LocalGrammarModelConfig> {
       yield new ModelMessageStopEvent({ type: "modelMessageStopEvent", stopReason: "endTurn" });
     } else {
       const out = await chatJson<{ thought?: string; calls?: { tool: string; args: unknown }[]; reply?: string; suggestions?: string[] }>({
+        purpose: "director",
         system,
         user: "",
         history,

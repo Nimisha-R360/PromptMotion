@@ -2,6 +2,8 @@ import "server-only";
 import Anthropic from "@anthropic-ai/sdk";
 import OpenAI from "openai";
 import { exec, query, tx } from "@backend/lib/db";
+import type { UsagePurpose } from "@backend/lib/usage-types";
+import { recordUsage } from "@agents/usage";
 
 /**
  * Optional cloud models for the agents: Claude (Anthropic API), ChatGPT (OpenAI API) or Groq (Groq API, OpenAI-compatible).
@@ -177,6 +179,8 @@ export interface CloudChatOptions {
   messages: { role: "user" | "assistant"; content: string }[];
   schema: Record<string, unknown>;
   signal?: AbortSignal;
+  /** what the call is for (recorded with its token usage) */
+  purpose?: UsagePurpose;
 }
 
 /** Models that accept the server-side refusal fallback (`fallbacks: "default"`). */
@@ -205,6 +209,13 @@ export async function cloudChat(
       },
       { signal: opts.signal },
     );
+    // counted before the checks below: a refused or cut-off answer is billed too
+    const u = res.usage;
+    const cacheRead = u.cache_read_input_tokens ?? 0;
+    await recordUsage(
+      { provider: cloud.provider, model: cloud.model, purpose: opts.purpose ?? "other" },
+      { input: u.input_tokens + cacheRead + (u.cache_creation_input_tokens ?? 0), cached: cacheRead, output: u.output_tokens },
+    );
     if (res.stop_reason === "refusal") throw new Error("Claude declined this request.");
     if (res.stop_reason === "max_tokens") throw new Error("Claude's answer was cut off (max_tokens).");
     const text = res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
@@ -222,6 +233,11 @@ export async function cloudChat(
       response_format: { type: "json_schema", json_schema: { name: "output", schema, strict: false } },
     },
     { signal: opts.signal },
+  );
+  // counted before the checks below: a refused or cut-off answer is billed too
+  await recordUsage(
+    { provider: cloud.provider, model: cloud.model, purpose: opts.purpose ?? "other" },
+    { input: res.usage?.prompt_tokens ?? 0, cached: res.usage?.prompt_tokens_details?.cached_tokens ?? 0, output: res.usage?.completion_tokens ?? 0 },
   );
   const choice = res.choices[0];
   if (choice?.message?.refusal) throw new Error(`${name} declined this request: ${choice.message.refusal}`);
@@ -279,10 +295,14 @@ async function probeCloud(cloud: { provider: CloudProvider; apiKey: string; mode
   if (!cloud.model.trim()) return { ok: false, error: "No model name is set.", reachable: true };
   try {
     const opts = { timeout: 20_000, maxRetries: 2 };
+    // the check is a real (tiny) request: it is billed, so it is counted
+    const call = { provider: cloud.provider, model: cloud.model, purpose: "key-check" as const };
     if (cloud.provider === "anthropic") {
-      await anthropicFor(cloud.apiKey).messages.create({ model: cloud.model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }, opts);
+      const res = await anthropicFor(cloud.apiKey).messages.create({ model: cloud.model, max_tokens: 1, messages: [{ role: "user", content: "ping" }] }, opts);
+      await recordUsage(call, { input: res.usage.input_tokens, cached: 0, output: res.usage.output_tokens });
     } else {
-      await chatClientFor(cloud.provider, cloud.apiKey).chat.completions.create({ model: cloud.model, max_completion_tokens: 16, messages: [{ role: "user", content: "ping" }] }, opts);
+      const res = await chatClientFor(cloud.provider, cloud.apiKey).chat.completions.create({ model: cloud.model, max_completion_tokens: 16, messages: [{ role: "user", content: "ping" }] }, opts);
+      await recordUsage(call, { input: res.usage?.prompt_tokens ?? 0, cached: 0, output: res.usage?.completion_tokens ?? 0 });
     }
     return { ok: true, error: null, reachable: true };
   } catch (e) {

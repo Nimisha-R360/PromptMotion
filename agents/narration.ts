@@ -77,7 +77,7 @@ export async function writeNarration(project: Project, index: number, spec: Slid
     .filter(Boolean)
     .join("\n");
   try {
-    const raw = await chatJson<{ narration?: string }>({ system: SYSTEM, user, schema: SCHEMA, maxTokens: 160, temperature: 0.6, signal });
+    const raw = await chatJson<{ narration?: string }>({ purpose: "narration", system: SYSTEM, user, schema: SCHEMA, maxTokens: 160, temperature: 0.6, signal });
     const text = cleanNarration(raw.narration ?? "");
     if (text.split(" ").length >= 6) return { text, usedLlm: true };
   } catch (e) {

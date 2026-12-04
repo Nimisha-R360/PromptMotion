@@ -30,7 +30,21 @@ const ENGINE_NAME: Record<Framework, string> = { gsap: "GSAP", anime: "anime.js"
 
 // ───────────────────────── outline (prompt mode) ─────────────────────────
 
-export async function generateOutline(project: Project, feedback: string | undefined, onProgress?: Progress, memory?: DesignerMemory): Promise<OutlineResult> {
+/** Words for a stock video from the outline ("none" / empty → no video on that slide). */
+export function cleanFootage(words: unknown): string | undefined {
+  if (typeof words !== "string") return undefined;
+  const w = words.replace(/["“”]/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+  return w && !/^(none|n\/a|no|null|-)$/i.test(w) ? w : undefined;
+}
+
+/** `footage`: also plan a stock video for each slide (when the app has a Pixabay / Pexels key and auto-pick is on). */
+export async function generateOutline(
+  project: Project,
+  feedback: string | undefined,
+  onProgress?: Progress,
+  memory?: DesignerMemory,
+  plan: { footage?: boolean } = {},
+): Promise<OutlineResult> {
   const prev = project.slides.map((s, i) => `${i + 1}. [${s.brief.layout}] ${s.brief.title} — ${s.brief.goal ?? ""}`).join("\n");
   const opts = project.options ?? {};
   // slide count: asked for in the feedback ("make it 3 slides") > picked on the start screen > written in the prompt
@@ -53,6 +67,10 @@ export async function generateOutline(project: Project, feedback: string | undef
     `Theme ids: ${themeIds.join(", ")}.`,
     ...memoryLines(memory),
   ];
+  if (plan.footage)
+    user.push(
+      `"footage" = 2-4 plain English words for a real-world stock video that plays behind the slide's text: something a camera can film, matching the slide (e.g. "solar panels on roof", "team meeting in office", "city traffic at night"). Write "none" for chart, stats and big-number slides, which need a calm background.`,
+    );
   const media = project.media ?? [];
   if (media.length)
     user.push(
@@ -61,17 +79,23 @@ export async function generateOutline(project: Project, feedback: string | undef
       `Set "media" on a slide to the number of the file it presents (0 = none); write that slide's title and goal about what the file shows, following the request.`,
     );
   try {
-    const out = await chatJson<{ title: string; theme: string; mood: Mood; slides: { layout: Layout; title: string; goal: string; media?: number }[] }>({
+    const out = await chatJson<{ title: string; theme: string; mood: Mood; slides: { layout: Layout; title: string; goal: string; media?: number; footage?: string }[] }>({
+      purpose: "outline",
       system: DESIGNER_SYSTEM,
       user: user.join("\n"),
       // a mood picked on the start screen is the only mood offered
-      schema: outlineSchema(count, themeIds, media.length, opts.mood ? [opts.mood] : MOODS),
-      maxTokens: 900,
+      schema: outlineSchema(count, themeIds, media.length, opts.mood ? [opts.mood] : MOODS, !!plan.footage),
+      maxTokens: plan.footage ? 1100 : 900,
       temperature: 0.6,
       onProgress: (tokens) => onProgress?.({ tokens, stage: "outline" }),
     });
     const slides = (out.slides ?? []).filter((s) => s?.title).slice(0, 12);
-    const briefs: SlideBrief[] = slides.map((s) => ({ layout: (LAYOUTS as readonly string[]).includes(s.layout) ? s.layout : "title-bullets", title: s.title.trim(), goal: s.goal?.trim() }));
+    const briefs: SlideBrief[] = slides.map((s) => ({
+      layout: (LAYOUTS as readonly string[]).includes(s.layout) ? s.layout : "title-bullets",
+      title: s.title.trim(),
+      goal: s.goal?.trim(),
+      ...(plan.footage && cleanFootage(s.footage) ? { footage: cleanFootage(s.footage) } : {}),
+    }));
     if (briefs.length < 2) throw new Error("outline too short");
     placeMediaInOutline(briefs, media, slides.map((s) => Number(s.media) || 0));
     return {
@@ -336,6 +360,7 @@ export async function generateSlide(project: Project, index: number, feedback: s
 
   try {
     const raw = await chatJson<Partial<SlideSpec> & Record<string, unknown>>({
+      purpose: "design",
       system: DESIGNER_SYSTEM,
       user: `${context}\n\n${ask.join("\n")}`,
       schema: editText ? designOnlySchema(allowed, true, extra) : brief.locked ? designOnlySchema(allowed, false, extra) : slideSchema(brief.layout as Layout, extra),

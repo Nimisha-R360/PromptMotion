@@ -6,7 +6,7 @@ import { DYNAMIC_MARKER, LocalGrammarModel } from "./model";
 import { composeReply, DirectorGuard, DirectorHarness, directTurn, isInfoQuestion, newTurn, parseSlideOrder, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
 import { assertSafe } from "@agents/moderation";
 import { DATA_RULE, leaksPrompt, neutralise, sanitize } from "@agents/injection";
-import { ActionError, applyComponent, changeTheme, deleteSlides, designSlide, editText, moveSlide, placeMedia, planOutline, splitSlide, swapSlides, type Reporter } from "@agents/actions";
+import { ActionError, applyComponent, changeTheme, deleteSlides, designSlide, editText, moveSlide, placeMedia, planOutline, removeBackdrop, setBackdrop, setClipBackdrop, splitSlide, swapSlides, type Reporter } from "@agents/actions";
 import { addMessage, getProject } from "@backend/lib/data/projects";
 import { nanoid } from "nanoid";
 import { commitWindow, getWindow } from "@backend/lib/data/memory";
@@ -19,7 +19,7 @@ import { ALL_COMPONENTS, COMPONENTS, getComponent } from "@backend/runtime/regis
 import { SLOT_CATEGORY, type Slot } from "@backend/runtime/types";
 import { slotsFor } from "@backend/runtime/layouts";
 import { THEMES } from "@backend/runtime/themes";
-import type { Project } from "@backend/lib/types";
+import type { MediaAsset, Project } from "@backend/lib/types";
 import { hasStartOptions, startOptionsLabel } from "@backend/lib/start-options";
 
 /**
@@ -72,6 +72,7 @@ Choose the tool:
 - exact wording change ("change the title to ...", "add text ...", "remove the subtitle") -> edit_text
 - a specific animation, effect, background or transition -> apply_component
 - put one of the user's uploaded images or video clips (MEDIA in PROJECT STATE) on a slide -> place_media
+- a real-world stock video playing behind a slide's text: add one or change what it shows ("search" + query), another one for the same words ("shuffle"), or take it off ("remove") -> background_video
 - colour theme of the whole video -> change_theme
 - too much content on one slide -> split_slide
 - remove whole slides ("remove slide 2", "delete the pricing slide", "I don't need the last slide") -> delete_slide with their numbers
@@ -101,7 +102,7 @@ user: move slide 1 after slide 4
 {"thought":"Reorder: slide 1 goes after slide 4 -> move_slide","calls":[{"tool":"move_slide","args":{"slide":1,"position":"after","target":4}}],"reply":"Moving your first slide so it plays after slide 4.","suggestions":["Move it back","Remove slide 2"]}
 user: make it better
 {"thought":"Too vague: better how? -> ask_user with options","calls":[{"tool":"ask_user","args":{"question":"Happy to! What should change on slide 2 — the energy, the layout or the colours?","options":["More energetic","Different layout","Brighter colours"]}}],"reply":"","suggestions":[]}
-App facts: 80 core animation components (Remotion, anime.js, Motion, GSAP) plus ~870 remocn components (React/Remotion text effects, shader backgrounds, animated icons and full-frame UI scenes for "showcase" slides), 11 layouts, 6 visual styles, 8 themes; export as a video HTML file or an animated web page; desktop/tablet/mobile previews.`;
+App facts: free stock videos (Pixabay / Pexels) or the user's own clips can play behind any slide's text; 80 core animation components (Remotion, anime.js, Motion, GSAP) plus ~870 remocn components (React/Remotion text effects, shader backgrounds, animated icons and full-frame UI scenes for "showcase" slides), 11 layouts, 6 visual styles, 8 themes; export as a video HTML file or an animated web page; desktop/tablet/mobile previews.`;
 
 /** The user messages of the few-shot examples in STATIC_PROMPT (eval cases must never copy them: evals/overlap.ts). */
 export const fewShotMessages = (): string[] => [...STATIC_PROMPT.matchAll(/^user: (.+)$/gm)].map((m) => m[1].trim());
@@ -111,7 +112,10 @@ export function stateBlock(p: Project, inView: number): string {
   const stage = { outline: "no outline yet", outline_review: "outline waiting for the user's approval", designing: "designing slides", complete: "all slides approved" }[p.stage];
   const lines = p.slides.slice(0, 14).map((s) => {
     const title = neutralise(s.spec?.title ?? s.brief.title).slice(0, 44);
-    return ` ${s.index + 1}. [${s.status}] ${s.spec?.layout ?? s.brief.layout ?? "slide"}${s.spec?.style ? "/" + s.spec.style : ""} "${title}"${s.index === inView ? "  <= in view" : ""}`;
+    // the video's words / file name are the user's text too: neutralised like the title
+    const b = s.spec?.backdrop;
+    const film = b ? ` [background video: ${b.source === "upload" ? `the user's clip “${neutralise(b.query).slice(0, 60)}”` : neutralise(b.query).slice(0, 60)}]` : "";
+    return ` ${s.index + 1}. [${s.status}] ${s.spec?.layout ?? s.brief.layout ?? "slide"}${s.spec?.style ? "/" + s.spec.style : ""} "${title}"${film}${s.index === inView ? "  <= in view" : ""}`;
   });
   const waiting =
     p.stage === "outline_review"
@@ -128,7 +132,7 @@ export function stateBlock(p: Project, inView: number): string {
       (cur.note ? `; designer note: ${cur.note}` : "")
     : "";
   const media = (p.media ?? []).map((m, i) => {
-    const on = p.slides.filter((s) => s.brief.image === m.ref || s.brief.images?.includes(m.ref)).map((s) => s.index + 1);
+    const on = p.slides.filter((s) => s.brief.image === m.ref || s.brief.images?.includes(m.ref) || s.spec?.backdrop?.src === m.ref).map((s) => s.index + 1);
     return ` ${i + 1}. ${m.name} (${m.kind}${on.length ? `, on slide ${on.join(", ")}` : ", not used yet"})`;
   });
   return [
@@ -231,6 +235,21 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
         const res = await guard("place_media", i, async () => {
           if ((await fresh()).stage === "outline_review") throw new ActionError(APPROVE_OUTLINE_FIRST);
           return placeMedia(projectId, idx(i.slide), [resolveMedia(await fresh(), i.media)], i.feedback || undefined, r);
+        });
+        if (res.ok) handBack(ctx, `slide ${i.slide}`);
+        return res;
+      },
+    }),
+    tool({
+      name: "background_video",
+      description:
+        "Play a video full-screen behind a slide's text, change it, or remove it. action: 'search' for a free stock video (Pixabay / Pexels) with query = 2-4 plain English words for what it shows (e.g. 'ocean waves at sunset', 'team working in office'); 'shuffle' for a different stock video with the same words; 'uploaded' to play one of the user's own video clips (MEDIA) behind it, query = its file name or MEDIA number; 'remove' to take it off (query empty).",
+      inputSchema: z.object({ slide: slideNo, action: z.enum(["search", "shuffle", "uploaded", "remove"]), query: z.string() }),
+      callback: async (i, ctx) => {
+        const res = await guard("background_video", i, async (): Promise<Record<string, unknown>> => {
+          if (i.action === "remove") return removeBackdrop(projectId, idx(i.slide));
+          if (i.action === "uploaded") return setClipBackdrop(projectId, idx(i.slide), resolveMedia(await fresh(), i.query.trim() || "video"));
+          return setBackdrop(projectId, idx(i.slide), { query: i.action === "search" ? i.query : undefined, shuffle: i.action === "shuffle" }, r);
         });
         if (res.ok) handBack(ctx, `slide ${i.slide}`);
         return res;
@@ -341,6 +360,22 @@ export function resolveComponent(slot: Slot, effect: string): string {
 }
 
 /** The user's words for an uploaded file ("2", "dashboard.png", "the screenshot") → its `asset:` ref (latest unused one by default). */
+const BACKGROUND_INTENT = /\b(background|backdrop|behind)\b/i;
+
+/**
+ * The user's own video clip a message asks to play behind a slide: one attached to it, one named by its file name,
+ * or "my / this / the uploaded video". Null when the message isn't about a background or names no clip of theirs.
+ */
+export function backgroundClip(p: Project, message: string, attached: string[]): MediaAsset | null {
+  if (!BACKGROUND_INTENT.test(message)) return null;
+  const videos = (p.media ?? []).filter((m) => m.kind === "video");
+  if (attached.length) return attached.map((ref) => videos.find((m) => m.ref === ref)).find((m): m is MediaAsset => !!m) ?? null;
+  const lower = message.toLowerCase();
+  const named = videos.find((m) => lower.includes(m.name.toLowerCase().replace(/\.[a-z0-9]+$/, "")));
+  if (named) return named;
+  return /\b(my|uploaded|attached|this|that)\s+(own\s+)?(video|clip)s?\b/i.test(message) ? (videos.at(-1) ?? null) : null;
+}
+
 export function resolveMedia(p: Project, words: string): string {
   const media = p.media ?? [];
   if (!media.length) throw new ActionError("No images or video clips have been uploaded to this project — attach one with the paperclip.");
@@ -475,6 +510,15 @@ export async function runAgentTurn(
   const at = slideFromMessage(message) ?? view;
   const target = project.slides[at];
   const namesFile = project.media.some((m) => message.toLowerCase().includes(m.name.toLowerCase().replace(/\.[a-z0-9]+$/, "")));
+  // "use this clip as the background of slide 2": the user's own video plays behind the slide's text (direct, like
+  // the attachments below; a stock-video request without a clip of theirs goes to the model's background_video)
+  const clip = target?.spec && (project.stage === "designing" || project.stage === "complete") && !isInfoQuestion(message) ? backgroundClip(project, message, attached) : null;
+  if (clip) {
+    events.tool("background_video", { slide: at + 1, action: "uploaded", query: clip.name });
+    const res = await setClipBackdrop(projectId, at, clip.ref);
+    await postReply(directTurn(projectId, message, "background_video", { slide: at + 1 }, res));
+    return { via: "agent", tools: used };
+  }
   if (
     !attached.length &&
     target?.spec &&

@@ -1,7 +1,7 @@
 import { COMPONENTS, getComponent } from "@backend/runtime/registry";
 import { remocnAcceptsMedia, remocnCandidates } from "@backend/runtime/remocn/registry";
 import { DEFAULT_ANIMATIONS } from "@backend/runtime/demo";
-import { LAYOUTS, STYLES, SLOT_CATEGORY, type Framework, type Item, type Layout, type SlideAnimations, type SlideSpec, type Slot, type Stat } from "@backend/runtime/types";
+import { LAYOUTS, STYLES, SLOT_CATEGORY, type Backdrop, type Framework, type Item, type Layout, type SlideAnimations, type SlideSpec, type Slot, type Stat } from "@backend/runtime/types";
 import type { Mood, SlideBrief } from "@backend/lib/types";
 import { LAYOUT_GROUP } from "./schema";
 import { isCardId } from "@backend/runtime/cards";
@@ -135,6 +135,11 @@ export function contentForLayout(brief: SlideBrief, layout: Layout): Partial<Sli
 }
 
 /** Make any model output (or partial edit) into a valid SlideSpec. */
+const isBackdrop = (b: unknown): b is Backdrop => {
+  const x = b as Partial<Backdrop> | null | undefined;
+  return !!x && typeof x.src === "string" && x.src.startsWith("asset:") && (x.source === "pixabay" || x.source === "pexels" || x.source === "upload") && typeof x.id === "number";
+};
+
 export function normalizeSpec(
   raw: Partial<SlideSpec> & Record<string, unknown>,
   brief: SlideBrief,
@@ -201,5 +206,7 @@ export function normalizeSpec(
     note: clean(raw.note, 200) || undefined,
     // an Onda card the user put on the slide stays through layout changes
     ...(isCardId(raw.card) ? { card: raw.card } : {}),
+    // … and so does its background video (only a stored stock clip: never something the model wrote)
+    ...(isBackdrop(raw.backdrop) ? { backdrop: raw.backdrop } : {}),
   };
 }

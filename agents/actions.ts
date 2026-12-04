@@ -5,12 +5,13 @@ import { DESIGNER_SYSTEM, slotsFor } from "@agents/designer/schema";
 import { isWarm, type LlmPhase } from "@agents/llm";
 import { getComponent } from "@backend/runtime/registry";
 import { isChartId, isCounterId, isTextRevealId } from "@backend/runtime/cards";
-import { deleteAsset, saveAsset } from "@backend/lib/assets";
+import { assetInfo, deleteAsset, deleteBackdropAsset, saveAsset } from "@backend/lib/assets";
 import { speak } from "@backend/lib/voice/tts";
 import { voiceCoversText, voiceoverLanguageOk } from "@backend/lib/voice/voices";
 import { writeNarration } from "@agents/narration";
 import { getTheme } from "@backend/runtime/themes";
-import { SLOT_CATEGORY, STYLES, type SlideSpec, type Slot } from "@backend/runtime/types";
+import { SLOT_CATEGORY, STYLES, type Backdrop, type Layout, type SlideSpec, type Slot } from "@backend/runtime/types";
+import { getStockSettings, normalizeQuery, PROVIDER_NAME, StockError, stockBackdrop, type StockProvider } from "@backend/lib/stock";
 import type { Project, SlideBrief } from "@backend/lib/types";
 import { recordSignals } from "@backend/lib/data/memory";
 import { designerMemory } from "@agents/memory/context";
@@ -64,6 +65,8 @@ export async function planOutline(projectId: string, feedback: string | undefine
   await assertSafe(feedback ?? project.prompt, "request");
   r.status(feedback ? "revising" : "planning", (feedback ? "Revising the outline with your feedback…" : "Planning the video outline…") + ((await isWarm(DESIGNER_SYSTEM)) ? "" : COLD));
   const memory = await designerMemory({ projectId });
+  // with a stock-video key (Pixabay / Pexels) and auto-pick on, the plan also says which stock video plays behind each slide
+  const stock = await getStockSettings().catch(() => null);
   const out = await generateOutline(
     project,
     feedback,
@@ -72,6 +75,7 @@ export async function planOutline(projectId: string, feedback: string | undefine
       r.status("validating", "Checking the outline…");
     },
     memory,
+    { footage: !!stock?.apiKey && stock.auto },
   );
   // … then what the model wrote, before anything is saved
   throwIfCancelled();
@@ -89,7 +93,7 @@ export async function planOutline(projectId: string, feedback: string | undefine
     "assistant",
     "outline",
     `Here's the plan for **${out.title}**: ${out.briefs.length} slides, ${getTheme(out.theme).name} theme, ${out.mood} mood. Approve it to start designing slide 1, or tell me what to change.`,
-    { slides: out.briefs.map((b) => ({ layout: b.layout, title: b.title, goal: b.goal })), usedLlm: out.usedLlm, warning: out.warning },
+    { slides: out.briefs.map((b) => ({ layout: b.layout, title: b.title, goal: b.goal, footage: b.footage })), usedLlm: out.usedLlm, warning: out.warning },
   );
   return { slides: out.briefs.length, title: out.title, theme: out.theme, mood: out.mood };
 }
@@ -154,6 +158,9 @@ export async function designSlide(projectId: string, index: number, feedback: st
     res.spec.narration = prevSpec.narration;
     res.spec.narrationEdited = true;
   }
+  // the background video stays when the slide is redesigned; a slide's first design gets the one its outline asked for
+  if (prevSpec?.backdrop) res.spec.backdrop = prevSpec.backdrop;
+  else if (!prevSpec) res.spec.backdrop = await autoBackdrop(project, index, res.spec, r);
   await saveSlideSpec(projectId, index, res.spec, feedback);
   // learned signal: a redesign requested with feedback rejects the previous design's effects (same rule as the designer)
   if (prevSpec && feedback && !KEEP_RE.test(feedback)) await recordSignals(projectId, componentsOf(prevSpec), "rejected").catch(() => {});
@@ -246,6 +253,106 @@ const designed = async (projectId: string, index: number) => {
   if (!slide.spec) throw new ActionError(`Slide ${index + 1} has not been designed yet — design it first.`);
   return { project, slide, spec: slide.spec };
 };
+
+// ─────────────── background video (free stock footage from Pixabay / Pexels, or the user's own clip) ───────────────
+
+/** Layouts that don't get a video behind them automatically: their media block, scene or chart fills the slide. */
+const NO_AUTO_BACKDROP = new Set<Layout>(["showcase", "split-image", "chart"]);
+
+/** The clips from `provider` already behind the video's other slides (a clip isn't used twice). */
+const backdropIds = (p: Project, except: number, provider: StockProvider) =>
+  p.slides.filter((s) => s.index !== except && s.spec?.backdrop?.source === provider).map((s) => s.spec!.backdrop!.id);
+
+/**
+ * A new slide's background video: the one its outline asked for ("footage" words), when the app has a stock-video key and
+ * auto-pick is on. Never blocks the design: no key, no match or the library down → the slide simply has none.
+ */
+async function autoBackdrop(project: Project, index: number, spec: SlideSpec, r: Reporter): Promise<Backdrop | undefined> {
+  const brief = project.slides[index].brief;
+  if (!brief.footage || brief.image || spec.image || NO_AUTO_BACKDROP.has(spec.layout)) return undefined;
+  const settings = await getStockSettings().catch(() => null);
+  if (!settings?.apiKey || !settings.provider || !settings.auto) return undefined;
+  const provider = settings.provider;
+  r.status("designing", `Finding a background video for slide ${index + 1}: “${brief.footage}”…`);
+  try {
+    const found = await stockBackdrop(project.id, brief.footage, { provider, apiKey: settings.apiKey, exclude: backdropIds(project, index, provider), minSeconds: spec.duration });
+    return found ?? undefined;
+  } catch (e) {
+    console.warn(`[stock] slide ${index + 1}: no background video (${(e as Error).message})`);
+    return undefined;
+  }
+}
+
+/** Delete a background video's file once no slide plays it any more (never the user's own media: see deleteBackdropAsset). */
+async function releaseBackdrop(projectId: string, src: string | undefined) {
+  if (!src) return;
+  const p = await getProject(projectId);
+  if (p?.slides.some((s) => s.spec?.backdrop?.src === src)) return;
+  await deleteBackdropAsset(projectId, src);
+}
+
+/**
+ * Put a stock video behind slide `index`: found with `query` (default: the slide's outline words, else its title),
+ * or `shuffle`: the next video for the same words. The slide goes back to review, like any design change.
+ */
+export async function setBackdrop(projectId: string, index: number, opts: { query?: string; shuffle?: boolean }, r: Reporter) {
+  const { project, slide, spec } = await designed(projectId, index);
+  const settings = await getStockSettings();
+  if (!settings.apiKey || !settings.provider)
+    throw new ActionError("Finding stock videos needs a free Pixabay API key: add it in the Footage panel (left side). You can also upload your own video there.");
+  const provider = settings.provider;
+  const query = (opts.query?.trim() || (opts.shuffle && spec.backdrop?.source !== "upload" ? spec.backdrop?.query : undefined) || slide.brief.footage || spec.title).slice(0, 80);
+  const after = opts.shuffle && spec.backdrop?.source === provider && spec.backdrop.query === normalizeQuery(query) ? spec.backdrop.id : undefined;
+  r.status("designing", `${after != null ? "Finding another" : "Finding a"} background video for slide ${index + 1}: “${query}”…`);
+  let backdrop: Backdrop | null;
+  try {
+    backdrop = await stockBackdrop(projectId, query, { provider, apiKey: settings.apiKey, exclude: backdropIds(project, index, provider), after, minSeconds: spec.duration });
+  } catch (e) {
+    if (e instanceof StockError) throw new ActionError(e.message);
+    throw e;
+  }
+  if (!backdrop) throw new ActionError(`${PROVIDER_NAME[provider]} has no ${after != null ? "other " : ""}video for “${query}”. Try different words.`);
+  const old = spec.backdrop?.src;
+  await patchSlideSpec(projectId, index, { ...spec, backdrop });
+  await releaseBackdrop(projectId, old);
+  await setSlideStatus(projectId, index, "review");
+  await updateProject(projectId, { currentIndex: index });
+  await reviewCard(projectId, index, `Slide ${index + 1} now plays “${backdrop.query}” behind its text: a video by ${backdrop.by} on ${PROVIDER_NAME[provider]}.`);
+  return { slide: index + 1, query: backdrop.query, by: backdrop.by, source: provider };
+}
+
+/**
+ * Play one of the user's own video clips behind slide `index`: a file uploaded in the Footage panel, or a clip
+ * attached in the chat ("use this as the background of slide 2"). `ref` is the clip's `asset:` in the project.
+ */
+export async function setClipBackdrop(projectId: string, index: number, ref: string, opts: { duration?: number } = {}) {
+  const { spec } = await designed(projectId, index);
+  const file = await assetInfo(projectId, ref);
+  if (!file?.mime.startsWith("video/")) throw new ActionError("That file isn't a video clip: use an .mp4, .webm or .mov file.");
+  const name = file.name || "your video";
+  const duration = opts.duration && Number.isFinite(opts.duration) && opts.duration > 0 ? Math.round(opts.duration * 10) / 10 : 0;
+  const backdrop: Backdrop = { src: ref, source: "upload", id: 0, query: name, duration };
+  const old = spec.backdrop?.src;
+  await patchSlideSpec(projectId, index, { ...spec, backdrop });
+  if (old !== ref) await releaseBackdrop(projectId, old);
+  await setSlideStatus(projectId, index, "review");
+  await updateProject(projectId, { currentIndex: index });
+  await reviewCard(projectId, index, `Slide ${index + 1} now plays your video “${name}” behind its text.`);
+  return { slide: index + 1, query: name, source: "upload" };
+}
+
+/** Take the background video off slide `index`. */
+export async function removeBackdrop(projectId: string, index: number) {
+  const { spec } = await designed(projectId, index);
+  if (!spec.backdrop) throw new ActionError(`Slide ${index + 1} has no background video.`);
+  const { backdrop, ...rest } = spec;
+  await patchSlideSpec(projectId, index, rest);
+  await releaseBackdrop(projectId, backdrop.src);
+  await setSlideStatus(projectId, index, "review");
+  await updateProject(projectId, { currentIndex: index });
+  await reviewCard(projectId, index, `Removed the background video from slide ${index + 1}.`);
+  return { slide: index + 1, removed: true };
+}
 
 export type TextField = "title" | "subtitle" | "body" | "bullets";
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Download, Film, Loader2, Square, MessageSquare, PanelRightClose, Paperclip, Plus, RefreshCw, SendHorizontal, TriangleAlert, CircleCheck, ListChecks, Sparkles, MessageCircleQuestion, X, Clapperboard } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +13,7 @@ import { hasStartOptions, parseStartOptions, startOptionsLabel } from "@backend/
 import type { Framework } from "@backend/runtime/types";
 import { FrameworkDot } from "./library-panel";
 import { PHASE_LABEL } from "./model-status";
+import { fmtTokens, fmtUsd, promptUsageOf } from "@/lib/usage-format";
 
 const QUICK_FEEDBACK = ["More energetic", "Calmer and more elegant", "Try a different layout", "Change the transition", "Bolder background", "Use a chart for the numbers"];
 
@@ -150,18 +151,20 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
                 media={project ? ((m.meta?.media as string[] | undefined) ?? []).map((ref) => ({ ref, url: mediaUrl(project.id, ref), kind: project.media.find((x) => x.ref === ref)?.kind, name: project.media.find((x) => x.ref === ref)?.name })) : []}
               />
             ) : (
-              <AssistantMessage
-                key={m.id}
-                m={m}
-                project={project!}
-                studio={studio}
-                actionable={
-                  (m.kind === "outline" && m.id === lastOutlineId && project!.stage === "outline_review") ||
-                  (m.kind === "slide_review" && lastReviewByIndex.get(Number(m.meta?.index)) === m.id && project!.slides[Number(m.meta?.index)]?.status === "review")
-                }
-                latest={m.id === lastMessageId && !busy}
-                onRevise={focusWith}
-              />
+              <Fragment key={m.id}>
+                <AssistantMessage
+                  m={m}
+                  project={project!}
+                  studio={studio}
+                  actionable={
+                    (m.kind === "outline" && m.id === lastOutlineId && project!.stage === "outline_review") ||
+                    (m.kind === "slide_review" && lastReviewByIndex.get(Number(m.meta?.index)) === m.id && project!.slides[Number(m.meta?.index)]?.status === "review")
+                  }
+                  latest={m.id === lastMessageId && !busy}
+                  onRevise={focusWith}
+                />
+                <PromptUsageLine meta={m.meta} />
+              </Fragment>
             ),
           )}
 
@@ -329,6 +332,20 @@ function AttachmentChip({ file, onRemove }: { file: File; onRemove: () => void }
         <X className="size-3" />
       </button>
     </span>
+  );
+}
+
+/** What the prompt behind this reply used: tokens, cost and the credit left after it. */
+function PromptUsageLine({ meta }: { meta: Message["meta"] }) {
+  const u = promptUsageOf(meta);
+  if (!u) return null;
+  const local = u.provider === "local";
+  const detail = `${u.input.toLocaleString("en")} in${u.cached ? ` (${u.cached.toLocaleString("en")} cached)` : ""} · ${u.output.toLocaleString("en")} out · ${u.calls} ${u.calls === 1 ? "call" : "calls"} · ${u.model}`;
+  return (
+    <p className="-mt-2 ml-8 text-[10px] text-muted-foreground/75 tabular-nums" title={detail}>
+      {fmtTokens(u.total)} tokens
+      {local ? " · local model, free" : ` · ${u.estimate ? "≈ " : ""}${fmtUsd(u.costUsd)}${u.leftUsd != null ? ` · ${fmtUsd(u.leftUsd)} left` : ""}`}
+    </p>
   );
 }
 

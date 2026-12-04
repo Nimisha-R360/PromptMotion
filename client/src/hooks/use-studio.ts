@@ -384,6 +384,46 @@ export function useStudio() {
     [project, run],
   );
 
+  /** Put a free stock video behind slide `index` (found with `query`), or `shuffle` to the next one. */
+  const findBackdrop = useCallback(
+    (index: number, opts: { query?: string; shuffle?: boolean }) => {
+      if (!project) return Promise.resolve(null);
+      return run(
+        { kind: "slide", index, status: opts.shuffle ? `Finding another background video for slide ${index + 1}…` : `Finding a background video for slide ${index + 1}…`, phase: "designing" },
+        `/api/projects/${project.id}/slides/${index}/backdrop`,
+        { ...opts, projectId: project.id },
+      );
+    },
+    [project, run],
+  );
+
+  /** Upload your own video and play it behind slide `index`. */
+  const uploadBackdrop = useCallback(
+    async (index: number, file: File, duration?: number) => {
+      if (!project) return;
+      try {
+        setProject(await api.uploadBackdrop(project.id, index, file, duration));
+        toast.success(`Your video now plays behind slide ${index + 1}`);
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project],
+  );
+
+  /** Take the background video off slide `index`. */
+  const removeBackdrop = useCallback(
+    async (index: number) => {
+      if (!project) return;
+      try {
+        setProject(await api.removeBackdrop(project.id, index));
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project],
+  );
+
   /** Voiceover settings. Switching it on records every designed slide right away. */
   const setVoiceover = useCallback(
     async (patch: Partial<VoiceSettings>) => {
@@ -458,6 +498,9 @@ export function useStudio() {
     makeVoiceover,
     setVoiceover,
     editNarration,
+    findBackdrop,
+    uploadBackdrop,
+    removeBackdrop,
     setSlideStyle,
     editSlideText,
     setTheme,

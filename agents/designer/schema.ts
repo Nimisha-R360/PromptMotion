@@ -98,7 +98,9 @@ export function designOnlySchema(layouts: Layout[], editableText = false, extra:
 }
 
 /** `mediaCount`: uploaded pictures/clips the slides can present · `moods`: the moods allowed (one when picked at start) */
-export function outlineSchema(count?: number, themes: string[] = THEMES.map((t) => t.id), mediaCount = 0, moods: readonly string[] = MOODS) {
+/** `footage`: each slide also gets words for a stock video behind it ("none" for slides that need a calm background). */
+export function outlineSchema(count?: number, themes: string[] = THEMES.map((t) => t.id), mediaCount = 0, moods: readonly string[] = MOODS, footage = false) {
+  const required = ["layout", "title", "goal", ...(mediaCount ? ["media"] : []), ...(footage ? ["footage"] : [])];
   return {
     type: "object",
     properties: {
@@ -117,8 +119,9 @@ export function outlineSchema(count?: number, themes: string[] = THEMES.map((t) 
             goal: str,
             // number of the uploaded image/clip this slide presents (0 = none)
             ...(mediaCount ? { media: { type: "integer", enum: Array.from({ length: mediaCount + 1 }, (_, i) => i) } } : {}),
+            ...(footage ? { footage: str } : {}),
           },
-          required: mediaCount ? ["layout", "title", "goal", "media"] : ["layout", "title", "goal"],
+          required,
         },
       },
     },

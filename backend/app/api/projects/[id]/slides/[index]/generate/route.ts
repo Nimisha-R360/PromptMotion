@@ -4,6 +4,7 @@ import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
 import { designSlide } from "@agents/actions";
 import { setActivity } from "@agents/llm";
+import { trackPrompt } from "@agents/usage";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -32,14 +33,16 @@ export async function POST(req: Request, { params }: Ctx) {
     try {
       await job.run(async () => {
         if (feedback) await addMessage(id, "user", "text", feedback, { index });
-        await designSlide(id, index, feedback, {
-          status: (phase, text) => {
-            setActivity({ projectId: id, phase, label: text });
-            job.setLabel(text);
-            send("status", { text, phase });
-          },
-          progress: (tokens) => send("progress", { tokens }),
-        });
+        await trackPrompt(id, () =>
+          designSlide(id, index, feedback, {
+            status: (phase, text) => {
+              setActivity({ projectId: id, phase, label: text });
+              job.setLabel(text);
+              send("status", { text, phase });
+            },
+            progress: (tokens) => send("progress", { tokens }),
+          }),
+        );
         send("done", await getProject(id));
       });
     } finally {

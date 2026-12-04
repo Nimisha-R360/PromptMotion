@@ -116,9 +116,28 @@ export interface SlideSpec {
   narrationEdited?: boolean;
   /** the spoken narration (made by the local voice model from `narration`) */
   voice?: SlideVoice;
+  /** a stock video playing full-screen behind the slide's text */
+  backdrop?: Backdrop;
   /** seconds */
   duration: number;
   note?: string;
+}
+
+/** A video behind a slide's text: a free stock clip (Pixabay or Pexels), or one the user uploaded. */
+export interface Backdrop {
+  /** the clip: `asset:<id>` in the project; a URL in the studio preview, a data URI in exported pages */
+  src: string;
+  source: "pixabay" | "pexels" | "upload";
+  /** stock: the clip's id in its library (a clip isn't used twice in a video; Shuffle moves on from it). 0 for an upload */
+  id: number;
+  /** stock: the words it was found with · upload: the file's name */
+  query: string;
+  /** stock: who filmed it, and the clip's page (credit) */
+  by?: string;
+  byUrl?: string;
+  url?: string;
+  /** seconds (0 when unknown) */
+  duration: number;
 }
 
 /** A slide's recorded voiceover. */

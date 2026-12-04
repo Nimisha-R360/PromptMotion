@@ -5,6 +5,7 @@ import { addMessage, getProject } from "@/lib/data/projects";
 import { runAgentTurn } from "@agents/director";
 import { ActionError } from "@agents/actions";
 import { setActivity } from "@agents/llm";
+import { trackPrompt } from "@agents/usage";
 
 export const runtime = "nodejs";
 export const maxDuration = 600;
@@ -42,14 +43,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       await job.run(async () => {
         const media = parsed.data.media ?? [];
         const messageId = parsed.data.record !== false ? await addMessage(id, "user", "text", message, { index: slide, ...(media.length ? { media } : {}) }) : null;
-        const res = await runAgentTurn(id, message, slide, {
-          status: (phase, text) => {
-            setActivity({ projectId: id, phase, label: text });
-            job.setLabel(text);
-            send("status", { phase, text });
-          },
-          tool: (name, args) => send("tool", { name, args }),
-        }, media, messageId);
+        // the turn's model calls are counted together and shown under the reply
+        const res = await trackPrompt(id, () =>
+          runAgentTurn(id, message, slide, {
+            status: (phase, text) => {
+              setActivity({ projectId: id, phase, label: text });
+              job.setLabel(text);
+              send("status", { phase, text });
+            },
+            tool: (name, args) => send("tool", { name, args }),
+          }, media, messageId),
+        );
         send("done", { ...(await getProject(id)), agent: res });
       });
     } catch (e) {

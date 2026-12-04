@@ -14,7 +14,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const scope = sp.get("scope") === "all" ? "all" : "slide";
   const index = Number(sp.get("index") ?? project.currentIndex) || 0;
   const format = sp.get("format") === "web" ? "web" : "video";
-  const spec = await buildVideoSpec(project, scope, index, format, { editable: sp.get("edit") === "1" });
+  const spec = await buildVideoSpec(project, scope, index, format, { editable: sp.get("edit") === "1", linkVideo: true });
   if (!spec) return apiError(404, "not_found", "Nothing designed yet");
   return new Response(composeHtml(spec), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }

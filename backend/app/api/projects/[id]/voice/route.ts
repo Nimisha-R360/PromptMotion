@@ -4,6 +4,7 @@ import { startJob } from "@/lib/jobs";
 import { getProject } from "@/lib/data/projects";
 import { voiceSlide, voiceVideo } from "@agents/actions";
 import { setActivity, type LlmPhase } from "@agents/llm";
+import { trackPrompt } from "@agents/usage";
 import { voiceoverLanguageOk } from "@/lib/voice/voices";
 
 export const runtime = "nodejs";
@@ -42,8 +43,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     };
     try {
       await job.run(async () => {
-        if (index != null) await voiceSlide(id, index, r, { rewrite });
-        else await voiceVideo(id, r);
+        await trackPrompt(id, async () => {
+          if (index != null) await voiceSlide(id, index, r, { rewrite });
+          else await voiceVideo(id, r);
+        });
         send("done", await getProject(id));
       });
     } finally {

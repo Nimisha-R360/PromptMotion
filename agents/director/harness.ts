@@ -139,7 +139,7 @@ export function namedEffect(message: string): { slot: Slot; effect: string } | n
 /** the user asks to remove a slide (the guard refuses delete_slide without it) */
 export const DELETE_INTENT = /\b(remove|delete|drop|discard|erase|get rid of|take (?:it|this|that|them|those|these|(?:the\s+)?slides?(?:\s*#?\d{1,2})?)\s+out|take out|cut|(?:don'?t|do not|no longer) need)\b/i;
 /** parts of a slide: "remove the subtitle on slide 2" removes a part (edit_text / apply_component), not the slide */
-const SLIDE_PART = /\b(title|subtitle|heading|headline|text|body|bullets?|points?|words?|lines?|images?|pictures?|photos?|logo|icons?|background|animations?|effects?|transitions?|charts?|graphs?|numbers?|stats?|captions?|cards?|buttons?|links?|emojis?|narration|voice(?:over)?|music)\b/i;
+const SLIDE_PART = /\b(title|subtitle|heading|headline|text|body|bullets?|points?|words?|lines?|images?|pictures?|photos?|logo|icons?|background|animations?|effects?|transitions?|charts?|graphs?|numbers?|stats?|captions?|cards?|buttons?|links?|emojis?|narration|voice(?:over)?|music|videos?|clips?|footage)\b/i;
 
 const norm = (t: string) => t.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 /** slides the message names by title ("I don't need the What Users Say slide") → 1-based numbers */
@@ -240,7 +240,7 @@ export function toolsFor<T extends { name: string }>(project: Project, message: 
   if (!designing && project.mode === "prompt") allowed.add("plan_outline");
   // no approval tool: the outline and slides are approved only with the user's Approve buttons
   if (designing) allowed.add("design_slide");
-  if (designing && project.slides.some((s) => s.spec)) ["edit_text", "apply_component", "split_slide"].forEach((t) => allowed.add(t));
+  if (designing && project.slides.some((s) => s.spec)) ["edit_text", "apply_component", "split_slide", "background_video"].forEach((t) => allowed.add(t));
   if (designing && project.media.length) allowed.add("place_media");
   // removing / reordering slides works on the outline and on designed slides alike
   if (project.stage !== "outline" && project.slides.length) ["delete_slide", "move_slide"].forEach((t) => allowed.add(t));
@@ -249,8 +249,8 @@ export function toolsFor<T extends { name: string }>(project: Project, message: 
 
 // ───────────────────────── intervention: check each call before it runs ─────────────────────────
 
-const SLIDE_TOOLS = new Set(["design_slide", "edit_text", "apply_component", "place_media", "split_slide"]);
-const NEEDS_DESIGN = new Set(["edit_text", "apply_component", "split_slide"]);
+const SLIDE_TOOLS = new Set(["design_slide", "edit_text", "apply_component", "place_media", "split_slide", "background_video"]);
+const NEEDS_DESIGN = new Set(["edit_text", "apply_component", "split_slide", "background_video"]);
 const GROUNDED = new Set(["plan_outline", "design_slide", "place_media"]);
 
 const callKey = (name: string, input: unknown) => `${name}:${JSON.stringify(input ?? {})}`;
@@ -431,7 +431,7 @@ export class DirectorHarness implements Plugin {
 // ───────────────────────── reply + suggestions ─────────────────────────
 
 const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|change_theme|split_slide|delete_slide|move_slide|answer_question|ask_user)\b/;
+const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|background_video|change_theme|split_slide|delete_slide|move_slide|answer_question|ask_user)\b/;
 
 /** tools whose reply is built from the action's result (what was removed / the new order) */
 const STRUCTURAL = new Set(["delete_slide", "move_slide", "swap_slides"]);
@@ -518,6 +518,12 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
       return `I put that effect on slide ${n}. Want to try a different one, or keep it?`;
     case "place_media":
       return `I built slide ${n} around ${r.media ? String(r.media) : "your file"}. Should it be bigger, or paired with different text?`;
+    case "background_video":
+      return r.removed
+        ? `Slide ${n} is back on its animated background. Want a different video instead?`
+        : r.source === "upload"
+          ? `Your video “${String(r.query ?? "clip")}” now plays behind slide ${n}. Want it on another slide too?`
+          : `Slide ${n} now has “${String(r.query ?? "a stock video")}” playing behind it, by ${String(r.by ?? "a stock creator")} on ${r.source === "pexels" ? "Pexels" : "Pixabay"}. Want another one?`;
     case "change_theme":
       return "The whole video now uses the new theme. Want to compare it with another one?";
     case "split_slide":

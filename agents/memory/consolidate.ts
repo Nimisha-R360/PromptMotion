@@ -61,6 +61,7 @@ export async function updateSummary(prev: string, dropped: MessageData[], p: Mem
   if (!p.llmSummary) return digest(prev, lines, p.summaryChars);
   try {
     const out = await chatJson<{ summary: string }>({
+      purpose: "memory",
       system: SUMMARY_SYSTEM,
       user: `CURRENT SUMMARY:\n${prev || "(empty)"}\n\nNEW MESSAGES:\n${lines.join("\n")}\n\nAt most ${Math.round(p.summaryChars / 6)} words.`,
       schema: { type: "object", properties: { summary: { type: "string" } }, required: ["summary"] },
@@ -128,6 +129,7 @@ export async function extractMemories(owner: MemoryOwner, turn: TurnRecord): Pro
     .filter(Boolean)
     .join("\n\n");
   const out = await chatJson<{ upserts?: { key: string; kind: MemoryKind; content: string; confidence: number }[]; deletes?: string[] }>({
+    purpose: "memory",
     system: EXTRACT_SYSTEM,
     user,
     schema: EXTRACT_SCHEMA,

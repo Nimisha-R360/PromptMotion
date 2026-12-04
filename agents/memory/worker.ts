@@ -3,6 +3,7 @@ import { claimJob, completeJob, failJob, getWindow, memoriesWithoutEmbedding, pr
 import { embed, embeddingsEnabled } from "@backend/lib/memory/embeddings";
 import { extractMemories, updateSummary, type TurnRecord } from "./consolidate";
 import { memoryProfile } from "./profile";
+import { withUsage } from "@agents/usage";
 
 /**
  * Background memory worker: drains `memory_jobs` (the outbox written with each turn) and backfills embeddings.
@@ -60,7 +61,8 @@ async function drain() {
   try {
     for (let job = await claimJob(); job; job = await claimJob()) {
       try {
-        await processJob(job);
+        // the memory model calls are counted for the job's project
+        await withUsage({ projectId: job.projectId }, () => processJob(job));
         await completeJob(job.id);
       } catch (e) {
         console.warn(`[memory] job ${job.id} (attempt ${job.attempts}) failed:`, (e as Error).message);

@@ -115,6 +115,17 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   const decor = h("div", "pm-decor");
   const content = h("div", "pm-content");
   el.append(bg, decor, content);
+  // a stock video behind the text (over the animated background, under the ornaments and words)
+  let backdrop: HTMLVideoElement | null = null;
+  if (spec.backdrop?.src) {
+    const layer = h("div", "pm-backdrop");
+    backdrop = h("video") as HTMLVideoElement;
+    Object.assign(backdrop, { src: spec.backdrop.src, muted: true, playsInline: true, preload: "auto", loop: false });
+    backdrop.setAttribute("aria-hidden", "true");
+    layer.appendChild(backdrop);
+    bg.after(layer);
+    el.classList.add("pm-with-backdrop");
+  }
 
   const tracks: Track[] = [];
   const blocks: HTMLElement[] = [];
@@ -400,6 +411,20 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
         if (Math.abs(clip.currentTime - target) > 0.04) clip.currentTime = target;
       },
     });
+  const film = backdrop;
+  if (film) {
+    // like the clip above, plus a slow push-in (a camera move) over the slide
+    const span = Math.max(4, spec.duration || 6);
+    tracks.push({
+      start: 0,
+      seek: (tt) => {
+        const d = film.duration;
+        const target = Number.isFinite(d) && d > 0 ? Math.max(0, tt) % d : Math.max(0, tt);
+        if (Math.abs(film.currentTime - target) > 0.04) film.currentTime = target;
+        film.style.transform = `scale(${(1.02 + 0.06 * Math.min(1, Math.max(0, tt) / span)).toFixed(4)})`;
+      },
+    });
+  }
   const portrait = document.body.classList.contains("pm-portrait");
   const ondaDuration = Math.max(spec.duration || 6, 10);
   if (card && host) {
