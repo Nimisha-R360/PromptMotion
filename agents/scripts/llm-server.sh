@@ -10,6 +10,14 @@
 #  grew the process by ~3 GB per request round until it was OOM-killed.)
 set -uo pipefail
 cd "$(dirname "$0")/../.."  # repo root: .venv lives there
+# Settings (model path, name, port…) come from backend/.env, shared with the app; a variable already set in the shell wins.
+if [ -f backend/.env ]; then
+  while IFS='=' read -r key value || [ -n "$key" ]; do
+    [[ "$key" =~ ^[A-Z_][A-Z0-9_]*$ ]] || continue
+    [ -n "${!key+x}" ] && continue
+    export "$key=$value"
+  done < backend/.env
+fi
 MODEL="${LLM_MODEL_PATH:-$HOME/models/qwen2.5-3b-q4km.gguf}"
 PORT="${LLM_PORT:-8081}"
 MAX_RSS_MB="${LLM_MAX_RSS_MB:-7500}"
@@ -38,7 +46,7 @@ else
   [ -x "$PY" ] || PY=python3
   CMD=("$PY" -m llama_cpp.server
     --model "$MODEL"
-    --model_alias qwen2.5-3b-instruct
+    --model_alias "${LLM_MODEL:-qwen2.5-3b-instruct}"
     --chat_format chatml
     --n_ctx 8192
     --n_batch 512

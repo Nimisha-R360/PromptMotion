@@ -1,4 +1,4 @@
-/** Runs once when a server instance starts: apply database migrations and start the agent's memory worker. */
+/** Runs once when a server instance starts: apply database migrations, start the agent's memory worker and the Bin's purge. */
 export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   const { ready } = await import("@/lib/db");
@@ -10,4 +10,7 @@ export async function register() {
   }
   const { startMemoryWorker } = await import("@agents/memory/worker");
   startMemoryWorker();
+  // videos kept in the Bin for 30 days are removed for good
+  const { startBinPurger } = await import("@/lib/bin");
+  startBinPurger();
 }

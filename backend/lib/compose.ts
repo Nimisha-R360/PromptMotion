@@ -102,6 +102,35 @@ const LS = new RegExp(String.fromCharCode(0x2028), "g");
 const PS = new RegExp(String.fromCharCode(0x2029), "g");
 const safeJson = (v: unknown) => JSON.stringify(v).replace(/</g, "\\u003c").replace(LS, "\\u2028").replace(PS, "\\u2029");
 
+/**
+ * Bare thumbnail previews (the Videos grid, spec.bare) run sandboxed and side by side, so before any library loads:
+ *  - no WebGL / WebGPU: a browser allows only ~16 live WebGL contexts per page and one video can use 5; a grid of
+ *    previews lost contexts and froze while the engines rebuilt them. Shader backgrounds draw their fallbacks instead.
+ *  - an in-memory localStorage: the sandbox (no same-origin) makes reading it throw, and libraries read it on load.
+ * Never in exports or the studio.
+ */
+const BARE_SHIM = `(() => {
+  const GPU = /^(webgl2?|experimental-webgl|webgpu)$/;
+  for (const C of [window.HTMLCanvasElement, window.OffscreenCanvas]) {
+    if (!C) continue;
+    const getContext = C.prototype.getContext;
+    C.prototype.getContext = function (type, ...rest) { return GPU.test(String(type)) ? null : getContext.call(this, type, ...rest); };
+  }
+  try { Object.defineProperty(navigator, "gpu", { value: undefined, configurable: true }); } catch {}
+  const items = new Map();
+  const storage = {
+    get length() { return items.size; },
+    key: (i) => [...items.keys()][i] ?? null,
+    getItem: (k) => (items.has(String(k)) ? items.get(String(k)) : null),
+    setItem: (k, v) => void items.set(String(k), String(v)),
+    removeItem: (k) => void items.delete(String(k)),
+    clear: () => items.clear(),
+  };
+  for (const name of ["localStorage", "sessionStorage"]) {
+    try { window[name]; } catch { try { Object.defineProperty(window, name, { value: storage, configurable: true }); } catch {} }
+  }
+})();`;
+
 /** Build a fully standalone, offline-capable HTML "video" page. */
 export function composeHtml(spec: VideoSpec): string {
   const theme = getTheme(spec.theme);
@@ -131,7 +160,7 @@ export function composeHtml(spec: VideoSpec): string {
 </head>
 <body>
 <script id="pm-spec" type="application/json">${safeJson(spec)}</script>
-${remocn}${onda}${magicui}${lottie}<script>${code}</script>
+${spec.bare ? `<script>${BARE_SHIM}</script>\n` : ""}${remocn}${onda}${magicui}${lottie}<script>${code}</script>
 </body>
 </html>`;
 }

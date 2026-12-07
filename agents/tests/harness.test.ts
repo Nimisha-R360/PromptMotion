@@ -1,7 +1,7 @@
 // Director harness: grounding (2.6), tool gating and routing (2.1, 2.8), truthful replies (2.10), slide-order parsing.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groundFeedback, isInfoQuestion, isVague, namedEffect, parseSlideOrder, replyMatchesState, toolsFor, type TurnState } from "@agents/director/harness";
+import { groundFeedback, isInfoQuestion, isOpeningPrompt, isVague, namedEffect, parseSlideOrder, replyMatchesState, toolsFor, type TurnState } from "@agents/director/harness";
 import { project } from "./fixtures/project";
 
 const TOOLS = ["plan_outline", "approve_step", "design_slide", "edit_text", "apply_component", "place_media", "change_theme", "split_slide", "delete_slide", "move_slide", "answer_question", "ask_user"].map((name) => ({ name }));
@@ -32,6 +32,24 @@ test("information questions get only answer_question", () => {
   assert.ok(isInfoQuestion("why is slide 2 blue?"));
   assert.ok(!isInfoQuestion("can you make slide 2 blue?"));
   assert.deepEqual(offered(project({ designed: 2 }), "what effect is on the title?"), ["answer_question"]);
+});
+
+test("an opening prompt phrased as a question is the video's topic, not a question to answer", () => {
+  const fresh = project({ stage: "outline", slideCount: 0, prompt: "How credit score works ?" });
+  assert.ok(isInfoQuestion("How credit score works ?"));
+  assert.ok(isOpeningPrompt(fresh, "How credit score works ?"));
+  assert.ok(isOpeningPrompt(fresh, "  how credit  score works ?"));
+  // another message before the outline exists is still a question
+  assert.ok(!isOpeningPrompt(fresh, "what themes do you have?"));
+  // once an outline or slides exist, the same words are not the opening prompt any more
+  assert.ok(!isOpeningPrompt(project({ stage: "outline_review", prompt: "How credit score works ?" }), "How credit score works ?"));
+  assert.ok(!isOpeningPrompt(project({ designed: 2, prompt: "How credit score works ?" }), "How credit score works ?"));
+});
+
+test("questions about the slides still get only answer_question", () => {
+  const p = project({ designed: 2, prompt: "How credit score works ?" });
+  assert.ok(!isOpeningPrompt(p, "why is slide 2 blue?"));
+  assert.deepEqual(offered(p, "why is slide 2 blue?"), ["answer_question"]);
 });
 
 test("vague messages are detected; specific ones are not", () => {

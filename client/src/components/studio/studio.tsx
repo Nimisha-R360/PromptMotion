@@ -51,6 +51,8 @@ export function Studio({
   onStarted,
   session,
   onOpenLibrary,
+  onOpenVideos,
+  onOpenBin,
 }: {
   /** side panel open on arrival (the home page's "Explore the library" opens the library) */
   initialPanel?: PanelId | null;
@@ -65,6 +67,10 @@ export function Studio({
   session?: Session;
   /** open the Library page, searching for something (Home rail → Library) */
   onOpenLibrary?: (query: string) => void;
+  /** the rail's Videos opens the videos page */
+  onOpenVideos?: () => void;
+  /** the rail's Bin opens the Bin page */
+  onOpenBin?: () => void;
 } = {}) {
   const studio = useStudio();
   const [registry, setRegistry] = useState<Registry | null>(null);
@@ -144,7 +150,20 @@ export function Studio({
       await api.remove(p.id);
       setRecent((r) => r.filter((x) => x.id !== p.id));
       if (project?.id === p.id) studio.openProject(null);
-      toast.success(`Deleted “${p.title}”`);
+      toast.success(`Moved “${p.title}” to the Bin`, {
+        description: "Restore it from the Bin within 30 days.",
+        action: {
+          label: "Undo",
+          onClick: () =>
+            void api
+              .restoreFromBin(p.id)
+              .then(() => {
+                api.projects().then((r) => setRecent(r.data)).catch(() => {});
+                toast.success(`Restored “${p.title}”`);
+              })
+              .catch((e: Error) => toast.error(e.message)),
+        },
+      });
     } catch (err) {
       toast.error((err as Error).message);
     }
@@ -292,6 +311,8 @@ export function Studio({
     onStart: ({ prompt, options }) => void studio.start(prompt, options),
     onSearchLibrary: (q) => onOpenLibrary?.(q),
     onNewVideo: () => studio.openProject(null),
+    onOpenVideos: () => onOpenVideos?.(),
+    onOpenBin: () => onOpenBin?.(),
   };
 
   return (
@@ -370,7 +391,7 @@ export function Studio({
         <div className="ml-auto flex items-center gap-2">{tools}</div>
       </header>
 
-      <div className="flex min-h-0 flex-1">
+      <div className="relative flex min-h-0 flex-1">
         {startScreen ? (
           <HomeRail page="studio" session={session!} actions={railActions} onHome={onHome!} onStudio={() => studio.openProject(null)} onSignOut={onSignOut!} />
         ) : (
@@ -381,12 +402,12 @@ export function Studio({
             {panelView[shownPanel].body}
           </PanelShell>
         )}
-        <main className="min-w-0 flex-1">
+        <main className="min-w-0 flex-1 overflow-hidden">
           {studio.loading ? <div className="pm-shimmer h-full" /> : <PreviewPanel studio={studio} registry={registry} recent={recent} onOpenPanel={setPanel} startTools={startScreen ? <div className="flex items-center gap-2">{tools}</div> : undefined} />}
         </main>
         {started &&
           (chatOpen ? (
-            <div className="w-[min(340px,85vw)] min-w-0 shrink-0 border-l xl:w-[380px]">
+            <div className="absolute inset-y-0 right-0 z-30 w-full min-w-0 bg-background sm:static sm:w-[min(340px,85vw)] sm:shrink-0 sm:border-l xl:w-[380px]">
               <ChatPanel studio={studio} llmOnline={llm?.online ?? null} llmProvider={llm?.provider ?? "local"} onFold={() => setChatOpen(false)} />
             </div>
           ) : (
@@ -418,7 +439,7 @@ export function Studio({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{toDelete?.title}”?</AlertDialogTitle>
-            <AlertDialogDescription>This permanently removes the project, its slides, chat history and uploaded media. You can&apos;t undo this.</AlertDialogDescription>
+            <AlertDialogDescription>The project moves to the Bin with its slides, chat history and uploaded media. You can restore it from the Bin for 30 days, then it is deleted for good.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

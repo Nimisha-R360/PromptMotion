@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTheme } from "next-themes";
-import { Clapperboard, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, Sun, type LucideIcon } from "lucide-react";
+import { Clapperboard, Film, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, Sun, Trash2, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -8,12 +8,14 @@ import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { HomeRail, type HomeRailActions } from "./home-rail";
 
-export type ShellPage = "home" | "library" | "studio";
+export type ShellPage = "home" | "videos" | "library" | "studio" | "bin";
 
 const NAV: { id: ShellPage; label: string; icon: LucideIcon; hint: string }[] = [
   { id: "home", label: "Home", icon: House, hint: "Overview" },
+  { id: "videos", label: "Videos", icon: Film, hint: "Your videos" },
   { id: "library", label: "Library", icon: LayoutGrid, hint: "Components, code & previews" },
   { id: "studio", label: "Video studio", icon: Clapperboard, hint: "Create with the AI director" },
+  { id: "bin", label: "Bin", icon: Trash2, hint: "Deleted videos (kept 30 days)" },
 ];
 
 export const initials = (name: string) =>
@@ -29,12 +31,12 @@ interface ShellProps {
   session: Session;
   onNavigate: (page: ShellPage) => void;
   onSignOut: () => void;
-  /** Home and Library use the studio-style icon rail with side panels instead of the wide sidebar */
+  /** Home, Videos and Library use the studio-style icon rail with side panels instead of the wide sidebar */
   homeRail?: HomeRailActions;
   children: React.ReactNode;
 }
 
-/** Signed-in layout for Home and Library: a vertical sidebar on the left, the page on the right. */
+/** Signed-in layout for Home, Videos and Library: a vertical sidebar on the left, the page on the right. */
 export function AppShell({ page, session, onNavigate, onSignOut, homeRail, children }: ShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const go = (p: ShellPage) => {
@@ -43,7 +45,7 @@ export function AppShell({ page, session, onNavigate, onSignOut, homeRail, child
   };
   return (
     <div className="flex h-dvh bg-background">
-      {/* desktop sidebar (Home and Library: the studio-style rail) */}
+      {/* desktop sidebar (Home, Videos and Library: the studio-style rail) */}
       {page !== "studio" && homeRail ? (
         <HomeRail page={page} session={session} actions={homeRail} onHome={() => go("home")} onStudio={() => go("studio")} onSignOut={onSignOut} />
       ) : (

@@ -1,4 +1,4 @@
-import type { Project, ProjectSummary, SlideTextPatch } from "@backend/lib/types";
+import type { BinItem, OutputMode, Project, ProjectSummary, SlideTextPatch } from "@backend/lib/types";
 import type { StartOptions } from "@backend/lib/start-options";
 import type { VoiceSettings } from "@backend/lib/voice/voices";
 import type { ComponentMeta, FrameworkInfo, Primitive } from "@backend/runtime/registry";
@@ -53,6 +53,7 @@ export type LlmPhase =
   | "validating"
   | "narrating"
   | "recording"
+  | "generating"
   | "waiting";
 export interface LlmStatus {
   online: boolean;
@@ -166,9 +167,22 @@ export const api = {
     files.forEach((f) => fd.append("files", f));
     return request(`/api/projects/${id}/media`, { method: "POST", body: fd }).then(json<{ refs: string[]; project: Project }>);
   },
-  patch: (id: string, body: { title?: string; theme?: string; mood?: string; voiceover?: Partial<VoiceSettings> }) =>
+  patch: (id: string, body: { title?: string; theme?: string; mood?: string; voiceover?: Partial<VoiceSettings>; output?: OutputMode }) =>
     request(`/api/projects/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
+  /** delete a video: it moves to the Bin (restorable for 30 days) */
   remove: (id: string) => request(`/api/projects/${id}`, { method: "DELETE" }).then(json<void>),
+  /** the signed-in user's videos in the Bin, and how many days the Bin keeps them */
+  bin: () =>
+    request("/api/bin", { cache: "no-store" })
+      .then(json<{ data: BinItem[]; days: number }>)
+      .then((r) => {
+        const mine = ownedProjectIds();
+        return { ...r, data: r.data.filter((p) => mine.has(p.id)) };
+      }),
+  /** take a video out of the Bin */
+  restoreFromBin: (id: string) => post(`/api/bin/${id}`).then(json<Project>),
+  /** delete a video in the Bin for good */
+  deleteForever: (id: string) => request(`/api/bin/${id}`, { method: "DELETE" }).then(json<void>),
   approveOutline: (id: string) => post(`/api/projects/${id}/outline/approve`).then(json<Project>),
   approveSlide: (id: string, index: number) => post(`/api/projects/${id}/slides/${index}/approve`).then(json<Project>),
   stockSettings: () => request("/api/stock/settings", { cache: "no-store" }).then(json<StockSettings>),
@@ -186,10 +200,17 @@ export const api = {
   removeBackdrop: (id: string, index: number) => request(`/api/projects/${id}/slides/${index}/backdrop`, { method: "DELETE" }).then(json<Project>),
   patchSlide: (id: string, index: number, body: { text?: SlideTextPatch; animations?: Record<string, string>; layout?: string; duration?: number; style?: string; card?: string | null }) =>
     request(`/api/projects/${id}/slides/${index}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
+  /** timeline edits: reorder a slide (`to`: new 0-based position), duplicate it, remove it (answers a `restoreToken`), or put a removed slide back */
+  timeline: (id: string, body: { op: "move"; index: number; to: number } | { op: "duplicate" | "delete"; index: number } | { op: "restore"; index: number; token: string }) =>
+    post(`/api/projects/${id}/timeline`, body).then(json<Project & { restoreToken?: string }>),
+  /** which service makes images / video clips and whether it can run now (the chat's output selector) */
+  generators: () => request("/api/generators", { cache: "no-store" }).then(json<GeneratorStatus>),
   /** what the Director agent remembers about a project */
   memory: (id: string) => request(`/api/projects/${id}/memory`, { cache: "no-store" }).then(json<ProjectMemory>),
   forgetMemory: (id: string, memoryId: string) => request(`/api/projects/${id}/memory/${memoryId}`, { method: "DELETE" }).then(json<void>),
 };
+
+export type GeneratorStatus = Record<"image" | "video", { provider: string; ready: boolean; hint?: string }>;
 
 export interface MemoryItem {
   id: string;

@@ -1,7 +1,7 @@
 import "server-only";
 import type { MessageData } from "@strands-agents/sdk";
 import { getWindow, listMemories, listSignals, markUsed, recallMemories, type ComponentSignal, type MemoryOwner, type RecalledMemory } from "@backend/lib/data/memory";
-import { embed, embeddingsEnabled } from "@backend/lib/memory/embeddings";
+import { embed, embeddingsEnabled, relevanceFloor } from "@backend/lib/memory/embeddings";
 import { getComponent } from "@backend/runtime/registry";
 import { memoryProfile, type MemoryProfile } from "./profile";
 
@@ -37,7 +37,8 @@ function render(memories: RecalledMemory[], avoided: string[], summary: string, 
   let budget = p.memoryChars;
   for (const m of memories) {
     const line = `- ${m.kind === "avoid" ? "avoid: " : m.kind === "constraint" ? "rule: " : ""}${m.content}`;
-    if (line.length > budget) break;
+    // a line that doesn't fit is skipped, not the end: shorter memories after it still get in
+    if (line.length > budget) continue;
     budget -= line.length;
     lines.push(line);
     used.push(m.id);
@@ -49,13 +50,23 @@ function render(memories: RecalledMemory[], avoided: string[], summary: string, 
   return { block: parts.join("\n\n"), used };
 }
 
-export async function loadMemoryContext(owner: MemoryOwner, message: string): Promise<MemoryContext> {
-  const profile = await memoryProfile();
+export async function loadMemoryContext(owner: MemoryOwner, message: string, profileOverride?: MemoryProfile): Promise<MemoryContext> {
+  const profile = profileOverride ?? (await memoryProfile());
   const window = await getWindow(owner.projectId);
   const base: MemoryContext = { profile, messages: window.messages as MessageData[], version: window.version, block: "", usedIds: [] };
   try {
     const vector = await queryVector(message, profile.embedBudgetMs);
-    const [memories, signals] = await Promise.all([recallMemories(owner, { text: message, vector, limit: profile.maxMemories }), listSignals(owner.projectId)]);
+    const [memories, signals] = await Promise.all([
+      recallMemories(owner, {
+        text: message,
+        vector,
+        limit: profile.maxMemories,
+        minRelevance: relevanceFloor(),
+        relativeCutoff: profile.relativeCutoff,
+        rules: profile.rules,
+      }),
+      listSignals(owner.projectId),
+    ]);
     const avoided = signals.filter(keepsRejecting).map((s) => getComponent(s.componentId)?.name ?? s.componentId);
     const { block, used } = render(memories, avoided, window.summary, profile);
     void markUsed(used).catch(() => {});

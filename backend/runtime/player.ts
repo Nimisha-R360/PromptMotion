@@ -401,6 +401,7 @@ export class Player {
     document.body.classList.add("pm-playing");
     this.ui.play.innerHTML = ICON.pause;
     this.syncVoice();
+    this.postState();
   }
   pause() {
     this.playing = false;
@@ -408,6 +409,12 @@ export class Player {
     this.ui.play.innerHTML = ICON.play;
     document.body.classList.add("pm-ui-on");
     this.syncVoice();
+    this.postState();
+  }
+  /** tell the parent window right away that playback started or stopped (pm:time is otherwise throttled) */
+  private postState() {
+    this.lastPost = 0;
+    this.render();
   }
   toggle() {
     if (this.playing) this.pause();

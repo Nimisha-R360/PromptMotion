@@ -1,5 +1,5 @@
 import { useTheme } from "next-themes";
-import { Check, CircleCheck, Clapperboard, Cpu, FolderOpen, Keyboard, Monitor, Moon, Play, Plus, RefreshCw, Square, Sun, Trash2 } from "lucide-react";
+import { Check, CircleCheck, Clapperboard, Cpu, FolderOpen, Image as ImageIcon, Keyboard, Monitor, Moon, Play, Plus, RefreshCw, Square, Sun, Trash2 } from "lucide-react";
 import {
   Command,
   CommandDialog,
@@ -14,6 +14,7 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Kbd, KbdGroup } from "@/components/ui/kbd";
 import type { Studio } from "@/hooks/use-studio";
+import { askMedia } from "./chat-panel";
 import type { ProjectSummary } from "@backend/lib/types";
 import { THEMES } from "@backend/runtime/themes";
 
@@ -67,6 +68,16 @@ export function CommandPalette({
             {slide?.spec && (
               <CommandItem disabled={!!busy} onSelect={run(() => studio.redesign(previewIndex, ""))}>
                 <RefreshCw /> Redesign slide {previewIndex + 1}
+              </CommandItem>
+            )}
+            {slide && (project.stage === "designing" || project.stage === "complete") && (
+              <CommandItem disabled={!!busy} onSelect={run(() => askMedia(studio, previewIndex, "image"))}>
+                <ImageIcon /> Generate an image for slide {previewIndex + 1}
+              </CommandItem>
+            )}
+            {slide && (project.stage === "designing" || project.stage === "complete") && (
+              <CommandItem disabled={!!busy} onSelect={run(() => askMedia(studio, previewIndex, "video"))}>
+                <Clapperboard /> Generate a video clip for slide {previewIndex + 1}
               </CommandItem>
             )}
             <CommandItem onSelect={run(() => studio.setScope(scope === "all" ? "slide" : "all"))}>

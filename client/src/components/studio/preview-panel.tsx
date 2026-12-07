@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ScrollArea, ScrollBar } from "@/components/ui/scroll-area";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { Registry } from "@/lib/api";
 import type { Theme } from "@backend/runtime/themes";
@@ -27,15 +27,9 @@ import {
 import { DeviceFrame, type Device } from "./device-frame";
 import { TextEditorDialog, type TextTarget } from "./text-editor";
 import { voiceState } from "./voice-panel";
-import { SlideThumb } from "./slide-thumb";
 import { Storyboard } from "./storyboard";
+import { Timeline, type PlayerTiming } from "./timeline";
 import type { PanelId } from "./tool-rail";
-
-const STATUS_STYLE = {
-  pending: "bg-muted-foreground/40",
-  review: "bg-amber-400",
-  approved: "bg-emerald-400",
-} as const;
 
 export function PreviewPanel({
   studio,
@@ -79,6 +73,24 @@ export function PreviewPanel({
       return !on;
     });
   const [playback, setPlayback] = useState({ scene: 0, playing: false });
+  // the player's scene times (pm:ready), so the timeline matches what really plays
+  const timingKey = project ? `${project.updatedAt}|${project.theme}|${project.voiceover.on}` : "";
+  const timingKeyRef = useRef(timingKey);
+  useEffect(() => {
+    timingKeyRef.current = timingKey;
+  }, [timingKey]);
+  const [timing, setTiming] = useState<PlayerTiming | null>(null);
+  useEffect(() => {
+    const onReady = (e: MessageEvent) => {
+      if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
+      const d = e.data as { type?: unknown; total?: unknown; scenes?: unknown } | null;
+      if (d?.type !== "pm:ready" || typeof d.total !== "number" || !Array.isArray(d.scenes)) return;
+      const scenes = (d.scenes as { start?: unknown; end?: unknown }[]).filter((x) => typeof x?.start === "number" && typeof x?.end === "number") as PlayerTiming["scenes"];
+      setTiming({ key: timingKeyRef.current, total: d.total, scenes });
+    };
+    window.addEventListener("message", onReady);
+    return () => window.removeEventListener("message", onReady);
+  }, []);
   useEffect(() => {
     const onTime = (e: MessageEvent) => {
       if (!frameRef.current || e.source !== frameRef.current.contentWindow) return;
@@ -117,10 +129,9 @@ export function PreviewPanel({
 
   const slide = project.slides[previewIndex];
   const designed = project.slides.filter((s) => s.spec).length;
-  const approved = project.slides.filter((s) => s.status === "approved").length;
   const canPreview = scope === "all" || format === "web" ? designed > 0 : !!slide?.spec;
   const src = canPreview
-    ? `/api/projects/${project.id}/preview?scope=${scope}&index=${previewIndex}&format=${format}&edit=1&v=${encodeURIComponent(project.updatedAt + project.theme)}`
+    ? `/api/projects/${project.id}/preview?scope=${scope}&index=${previewIndex}&format=${format}&edit=1&controls=0&v=${encodeURIComponent(project.updatedAt + project.theme)}`
     : null;
   const busyHere = busy && (busy.kind !== "slide" || busy.index === previewIndex || scope === "all");
   const theme = registry?.themes.find((t) => t.id === project.theme);
@@ -134,7 +145,7 @@ export function PreviewPanel({
   const showSlideActions = !!slide?.spec && view === "slide";
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="@container/preview flex h-full min-h-0 flex-col">
       {/* toolbar */}
       <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
         <Tabs value={view} onValueChange={setView}>
@@ -184,7 +195,7 @@ export function PreviewPanel({
       </div>
 
       {/* player, and the slide's quick actions under it */}
-      <div className="pm-grid-bg relative isolate flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden p-4 lg:p-6">
+      <div className="pm-grid-bg relative isolate flex min-w-0 min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden p-2 @2xl/preview:p-4 @5xl/preview:p-6">
         {ambientOn && src && <AmbientGlow theme={theme} scene={view === "all" ? playback.scene : previewIndex} playing={playback.playing} />}
         {(() => {
           const screen = (
@@ -237,57 +248,35 @@ export function PreviewPanel({
         )}
       </div>
 
-      {/* filmstrip */}
-      <div className="flex items-start gap-4 border-t bg-sidebar/60 px-4 pt-3">
-        <div className="hidden shrink-0 flex-col gap-0.5 pt-0.5 sm:flex">
-          <span className="text-xs font-semibold">Slides</span>
-          <span className="text-[11px] text-muted-foreground tabular-nums">
-            {approved} of {project.slides.length} approved
-          </span>
-        </div>
-        <ScrollArea className="min-w-0 flex-1">
-          <ol className="flex gap-3 pb-3" aria-label="Slides">
-            {project.slides.map((s) => {
-              const current = s.index === previewIndex && view === "slide";
-              const title = s.spec?.title ?? s.brief.title;
-              const working = busy?.kind === "slide" && busy.index === s.index;
-              return (
-                <li key={s.index}>
-                  <button
-                    onClick={() => {
-                      studio.setPreviewIndex(s.index);
-                      setView("slide");
-                    }}
-                    aria-current={current}
-                    aria-label={`Slide ${s.index + 1}: ${title} (${s.status === "review" ? "in review" : s.status})`}
-                    className="group flex w-32 flex-col gap-1.5 text-left focus-visible:outline-none"
-                  >
-                    <span
-                      className={cn(
-                        "relative block aspect-video w-full overflow-hidden rounded-md border transition-colors group-hover:border-primary/50 group-focus-visible:ring-2 group-focus-visible:ring-ring",
-                        current && "border-primary ring-1 ring-primary",
-                        !s.spec && "border-dashed",
-                      )}
-                    >
-                      {s.spec ? <SlideThumb spec={s.spec} theme={theme} projectId={project.id} /> : <span className="flex size-full items-center justify-center text-[10px] text-muted-foreground">Not designed yet</span>}
-                      <span className="absolute top-1 left-1 flex items-center gap-1 rounded-full bg-black/70 px-1.5 py-px text-[10px] text-white tabular-nums">
-                        <span className={cn("size-1.5 rounded-full", STATUS_STYLE[s.status])} />
-                        {String(s.index + 1).padStart(2, "0")}
-                      </span>
-                      {working && (
-                        <span className="absolute inset-0 flex items-center justify-center bg-black/50">
-                          <Loader2 className="size-4 animate-spin text-white" />
-                        </span>
-                      )}
-                    </span>
-                    <span className={cn("truncate text-xs", current ? "font-medium text-foreground" : "text-muted-foreground")}>{title}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-          <ScrollBar orientation="horizontal" />
-        </ScrollArea>
+      {/* Flow-style timeline under the player */}
+      <div className="flex min-w-0 items-start border-t bg-background px-2 pt-3 @2xl/preview:px-4" aria-label="Timeline">
+        {designed > 0 ? (
+          <Timeline
+            project={project}
+            theme={theme}
+            registry={registry}
+            frameRef={frameRef}
+            timing={timing}
+            timingKey={timingKey}
+            view={view}
+            previewIndex={previewIndex}
+            busy={isBusy}
+            playing={playback.playing}
+            onSelect={(i) => {
+              studio.setPreviewIndex(i);
+              setView("slide");
+            }}
+            onShowAll={() => setView("all")}
+            onDuration={studio.setSlideDuration}
+            onEdit={studio.editTimeline}
+            canUndo={studio.canUndo}
+            canRedo={studio.canRedo}
+            onUndo={studio.undo}
+            onRedo={studio.redo}
+          />
+        ) : (
+          <p className="flex-1 pb-3 text-xs text-muted-foreground">The timeline appears once a slide is designed.</p>
+        )}
       </div>
 
       {editing && editingSpec && (

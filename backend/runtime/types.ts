@@ -106,6 +106,8 @@ export interface SlideSpec {
   /** every uploaded picture placed on this slide (`image` is the first); fills remocn scenes that show several */
   images?: string[];
   animations: SlideAnimations;
+  /** Flow-style shot (Video output): the generated clip fills the whole frame and the words become a short caption over it */
+  fullFrame?: boolean;
   /** visual treatment; when omitted the player rotates styles by slide index */
   style?: SlideStyle;
   /** an Onda card drawn on this slide (runtime/cards.ts), filled with the slide's words */
@@ -169,6 +171,11 @@ export interface VideoSpec {
   captions?: boolean;
   /** demo mode label shown in corner (library previews) */
   badge?: string;
+  /** thumbnail preview (the Videos panel): no control bar, play button or sound prompt — the parent window plays and
+   * pauses it (never set in exports) */
+  bare?: boolean;
+  /** false: no control bar or big play button — the studio's timeline plays and pauses it (never set in exports) */
+  controls?: boolean;
   /** studio preview only: clicking a text tells the parent window which text to edit (never set in exports) */
   editable?: boolean;
   /** studio preview only: project slide index of each entry in `slides` */

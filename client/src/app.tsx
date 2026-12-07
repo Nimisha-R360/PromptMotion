@@ -6,24 +6,26 @@ import { Studio } from "@/components/studio/studio";
 import { AuthPage } from "@/components/auth/auth-page";
 import { HomePage } from "@/components/home/home-page";
 import { LibraryPage } from "@/components/library/library-page";
+import { VideosPage } from "@/components/videos/videos-page";
+import { BinPage } from "@/components/bin/bin-page";
 import { AppShell, type ShellPage } from "@/components/shell/app-shell";
 import { ROUTES, signOut, useSession } from "@/lib/auth";
 import type { StartOptions } from "@backend/lib/start-options";
 
 /**
  * Routes (URL hash):
- *   signed out — #/login, #/signup → the auth page; the protected #/library and #/studio → #/login;
+ *   signed out — #/login, #/signup → the auth page; the protected #/videos, #/bin, #/library and #/studio → #/login;
  *                anything else → the landing page (/landing)
- *   signed in  — (none) → home, #/library → the component library, #/studio → the video studio
- *                (?p=<id> opens a project); #/login and #/signup go home
- * Home and Library share the left sidebar (AppShell); the studio keeps its own full-screen layout.
+ *   signed in  — (none) → home, #/videos → the user's videos, #/bin → deleted videos (kept 30 days), #/library → the component library, #/studio → the
+ *                video studio (?p=<id> opens a project); #/login and #/signup go home
+ * Home, Videos and Library share the left sidebar (AppShell); the studio keeps its own full-screen layout.
  */
 type View = ShellPage;
 type AuthMode = "signin" | "signup";
 const hashRoute = () => window.location.hash.replace(/^#\/?/, "").split("?")[0];
 const readView = (): View => {
   const h = hashRoute();
-  return h === "studio" || h === "library" ? h : "home";
+  return h === "studio" || h === "library" || h === "videos" || h === "bin" ? h : "home";
 };
 const readAuthMode = (): AuthMode | null => (hashRoute() === "signup" ? "signup" : hashRoute() === "login" ? "signin" : null);
 const setUrl = (url: string, replace = false) => (replace ? history.replaceState(null, "", url) : history.pushState(null, "", url));
@@ -54,7 +56,7 @@ export function App() {
 
   // signed out: protected pages go to sign-in, everything that isn't an auth page goes to the landing page
   const route = hashRoute();
-  const toLanding = !session && !authMode && route !== "studio" && route !== "library";
+  const toLanding = !session && !authMode && route !== "studio" && route !== "library" && route !== "videos" && route !== "bin";
   useEffect(() => {
     if (session) {
       if (readAuthMode()) setHash("", true); // already signed in: no auth page
@@ -101,6 +103,8 @@ export function App() {
               setLibraryQuery(q);
               go("library");
             }}
+            onOpenVideos={() => go("videos")}
+            onOpenBin={() => go("bin")}
           />
         ) : (
           <AppShell
@@ -122,9 +126,15 @@ export function App() {
                 go("library");
               },
               onNewVideo: () => go("studio"),
+              onOpenVideos: () => go("videos"),
+              onOpenBin: () => go("bin"),
             }}
           >
-            {view === "library" ? (
+            {view === "bin" ? (
+              <BinPage key="bin" onOpenProject={(id) => go("studio", id)} />
+            ) : view === "videos" ? (
+              <VideosPage key="videos" onOpenProject={(id) => go("studio", id)} onNewVideo={() => go("studio")} />
+            ) : view === "library" ? (
               <LibraryPage key={`library:${libraryQuery}`} initialQuery={libraryQuery} onUseInStudio={() => go("studio")} />
             ) : (
               <HomePage

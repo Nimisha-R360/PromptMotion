@@ -42,11 +42,32 @@ function enableTextEditing(spec: VideoSpec) {
   );
 }
 
+/**
+ * Thumbnail previews (the Videos grid): just the video, without the player's controls — the parent window plays and
+ * pauses it. (A bare page also runs without WebGL and with in-memory storage: see BARE_SHIM in lib/compose.ts.)
+ */
+function hideControls() {
+  document.documentElement.classList.add("pm-bare");
+  const style = document.createElement("style");
+  style.textContent = ".pm-bare .pm-controls,.pm-bare .pm-bigplay,.pm-bare .pm-unmute{display:none}";
+  document.head.appendChild(style);
+}
+
+/** Studio preview: the timeline under the player plays and pauses it, so the player shows no playback controls of its own. */
+function hidePlaybackControls() {
+  document.documentElement.classList.add("pm-no-controls");
+  const style = document.createElement("style");
+  style.textContent = ".pm-no-controls .pm-controls,.pm-no-controls .pm-bigplay{display:none}";
+  document.head.appendChild(style);
+}
+
 function boot(spec: VideoSpec) {
   const style = document.createElement("style");
   style.textContent = RUNTIME_CSS;
   document.head.appendChild(style);
   if (spec.editable) enableTextEditing(spec);
+  if (spec.bare) hideControls();
+  if (spec.controls === false) hidePlaybackControls();
   const start = () => {
     if (spec.format === "web") {
       new WebPage(spec, document.body);

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParam } from "@/hooks/use-search-param";
 import { toast } from "sonner";
 import { api, type JobInfo, streamProject } from "@/lib/api";
-import type { Project, SlideTextPatch } from "@backend/lib/types";
+import type { OutputMode, Project, SlideTextPatch } from "@backend/lib/types";
 import type { StartOptions } from "@backend/lib/start-options";
 import type { VoiceSettings } from "@backend/lib/voice/voices";
 
@@ -27,12 +27,23 @@ export interface BusyState {
 const NEW_VIDEO_RE = /\b(video|presentation|deck|explainer|slideshow)\s+(about|on|for|explaining)\b/i;
 export const isNewVideoRequest = (t: string) => t.length >= 100 && (NEW_VIDEO_RE.test(t) || (t.match(/\bslide\s*\d+\s*:/gi)?.length ?? 0) >= 2);
 
+type TimelineOp = Parameters<typeof api.timeline>[1];
+/** a timeline edit as the history keeps it (a removal keeps the token that puts the slide back) */
+type TimelineStep = { op: "move"; index: number; to: number } | { op: "duplicate"; index: number } | { op: "delete"; index: number; token: string };
+const HISTORY_MAX = 50;
+/** the slides' identity and order: the timeline history only applies to the slides it left */
+const slidesSig = (p: Project) => p.slides.map((s) => s.id).join(",");
+const describeStep = (s: TimelineStep) =>
+  s.op === "move" ? `move slide ${s.index + 1} to position ${s.to + 1}` : s.op === "duplicate" ? `duplicate slide ${s.index + 1}` : `remove slide ${s.index + 1}`;
+
 export function useStudio() {
   const [projectId, setProjectId] = useSearchParam("p");
   const [project, setProject] = useState<Project | null>(null);
   const [busy, setBusy] = useState<BusyState | null>(null);
   const [previewIndex, setPreviewIndex] = useState(0);
   const [scope, setScope] = useState<"slide" | "all">("slide");
+  /** output chosen in the chat before a project exists (applied when the video is created) */
+  const [pendingOutput, setPendingOutput] = useState<OutputMode>("slides");
   const abortRef = useRef<AbortController | null>(null);
   /** project whose job this tab started (Stop cancels it on the server) */
   const runningRef = useRef<string | null>(null);
@@ -183,7 +194,9 @@ export function useStudio() {
     async (prompt: string, options?: StartOptions) => {
       setBusy({ kind: "create", status: "Creating project…", tokens: 0, startedAt: Date.now() });
       try {
-        const p = await api.create(prompt, options);
+        let p = await api.create(prompt, options);
+        // the Slides / Image / Video choice made before the project existed
+        if (pendingOutput !== "slides") p = await api.patch(p.id, { output: pendingOutput });
         setProject(p);
         setProjectId(p.id, { push: true });
         setBusy(null);
@@ -194,7 +207,7 @@ export function useStudio() {
         setBusy(null);
       }
     },
-    [setProjectId, runAgent],
+    [setProjectId, runAgent, pendingOutput],
   );
 
   const upload = useCallback(
@@ -250,6 +263,35 @@ export function useStudio() {
   );
 
   const redesign = useCallback((index: number, feedback: string) => project && generate(project, index, feedback || "Try a noticeably different design."), [project, generate]);
+
+  /** Generate an image or video clip for a slide (image / video agents) and lay the slide out around it; `prompt` optional. */
+  const generateMedia = useCallback(
+    async (index: number, kind: "image" | "video", prompt?: string) => {
+      if (!project) return null;
+      setPreviewIndex(index);
+      setScope("slide");
+      return run(
+        { kind: "slide", index, status: `Generating ${kind === "video" ? "a video clip" : "an image"} for slide ${index + 1}…`, phase: "generating" },
+        `/api/projects/${project.id}/slides/${index}/clip`,
+        { prompt, kind, projectId: project.id },
+      );
+    },
+    [project, run],
+  );
+
+  /** What each slide is made of (the chat's Slides / Image / Video selector): saved on the project, or kept until it exists. */
+  const output: OutputMode = project?.output ?? pendingOutput;
+  const setOutput = useCallback(
+    async (mode: OutputMode) => {
+      if (!project) return setPendingOutput(mode);
+      try {
+        setProject(await api.patch(project.id, { output: mode }));
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project],
+  );
 
   /** Chat input dispatcher: meaning depends on the workflow stage. `media`: images / video clips attached to the message. */
   const send = useCallback(
@@ -353,6 +395,87 @@ export function useStudio() {
       }
     },
     [project],
+  );
+
+  /** Timeline: trim a slide's length (seconds, 3–20). No model call. */
+  const setSlideDuration = useCallback(
+    async (index: number, duration: number) => {
+      if (!project?.slides[index]?.spec) return;
+      try {
+        setProject(await api.patchSlide(project.id, index, { duration }));
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project],
+  );
+
+  /**
+   * Undo / redo of timeline edits (move, duplicate, remove). The history belongs to the slides as they are after the
+   * last timeline edit: once the slides change some other way (the AI adds, removes or reorders slides), it is dropped.
+   */
+  const [timelineHistory, setTimelineHistory] = useState<{ projectId: string; sig: string; undo: TimelineStep[]; redo: TimelineStep[] } | null>(null);
+  const liveHistory = project && timelineHistory && timelineHistory.projectId === project.id && timelineHistory.sig === slidesSig(project) ? timelineHistory : null;
+  const historyBusy = useRef(false);
+
+  /** run one timeline edit on the server; the selection follows the edited slide */
+  const runTimeline = useCallback(async (projectId: string, edit: TimelineOp) => {
+    const { restoreToken, ...p } = await api.timeline(projectId, edit);
+    setProject(p);
+    const at = edit.op === "move" ? edit.to : edit.op === "duplicate" ? edit.index + 1 : edit.op === "restore" ? edit.index : Math.min(edit.index, p.slides.length - 1);
+    setPreviewIndex(Math.max(0, Math.min(at, p.slides.length - 1)));
+    return { p, restoreToken };
+  }, []);
+
+  /** step back (`undo`) or forward (`redo`) through the timeline history */
+  const travel = useCallback(
+    async (dir: "undo" | "redo") => {
+      const h = liveHistory;
+      const step = h?.[dir].at(-1);
+      if (!project || !h || !step || historyBusy.current) return;
+      historyBusy.current = true;
+      try {
+        let edit: TimelineOp;
+        if (step.op === "move") edit = dir === "undo" ? { op: "move", index: step.to, to: step.index } : { op: "move", index: step.index, to: step.to };
+        else if (step.op === "duplicate") edit = dir === "undo" ? { op: "delete", index: step.index + 1 } : { op: "duplicate", index: step.index };
+        else edit = dir === "undo" ? { op: "restore", index: step.index, token: step.token } : { op: "delete", index: step.index };
+        const { p, restoreToken } = await runTimeline(project.id, edit);
+        // redoing a removal keeps the new copy on the server for the next undo
+        const moved: TimelineStep = step.op === "delete" && restoreToken ? { ...step, token: restoreToken } : step;
+        const other = dir === "undo" ? "redo" : "undo";
+        setTimelineHistory({ projectId: p.id, sig: slidesSig(p), [dir]: h[dir].slice(0, -1), [other]: [...h[other], moved] } as typeof h);
+        toast.success(`${dir === "undo" ? "Undid" : "Redid"}: ${describeStep(step)}`);
+      } catch (e) {
+        // the slides changed under the history (or the removed slide is gone): start over
+        setTimelineHistory(null);
+        toast.error((e as Error).message);
+      } finally {
+        historyBusy.current = false;
+      }
+    },
+    [project, liveHistory, runTimeline],
+  );
+  const undoRef = useRef(() => {});
+  useEffect(() => {
+    undoRef.current = () => void travel("undo");
+  }, [travel]);
+
+  /** Timeline: move a slide to position `to`, duplicate it, or remove it (each can be undone). */
+  const editTimeline = useCallback(
+    async (edit: { op: "move"; index: number; to: number } | { op: "duplicate" | "delete"; index: number }) => {
+      if (!project) return;
+      try {
+        const { p, restoreToken } = await runTimeline(project.id, edit);
+        const step: TimelineStep | null = edit.op === "delete" ? (restoreToken ? { op: "delete", index: edit.index, token: restoreToken } : null) : edit.op === "move" ? edit : { op: "duplicate", index: edit.index };
+        setTimelineHistory(step ? { projectId: p.id, sig: slidesSig(p), undo: [...(liveHistory?.undo ?? []), step].slice(-HISTORY_MAX), redo: [] } : null);
+        const undo = step ? { action: { label: "Undo", onClick: () => undoRef.current() } } : undefined;
+        if (edit.op === "duplicate") toast.success(`Duplicated slide ${edit.index + 1}`, undo);
+        if (edit.op === "delete") toast.success(`Removed slide ${edit.index + 1}`, undo);
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project, liveHistory, runTimeline],
   );
 
   const setTheme = useCallback(
@@ -492,6 +615,9 @@ export function useStudio() {
     generate: (index: number, feedback?: string) => project && generate(project, index, feedback),
     approveSlide,
     redesign,
+    generateMedia,
+    output,
+    setOutput,
     send,
     applyComponent,
     applyCard,
@@ -503,6 +629,12 @@ export function useStudio() {
     removeBackdrop,
     setSlideStyle,
     editSlideText,
+    setSlideDuration,
+    editTimeline,
+    canUndo: !!liveHistory?.undo.length,
+    canRedo: !!liveHistory?.redo.length,
+    undo: () => travel("undo"),
+    redo: () => travel("redo"),
     setTheme,
     cancel,
   };

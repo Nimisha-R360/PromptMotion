@@ -130,30 +130,76 @@ export async function listMemories(owner: MemoryOwner): Promise<MemoryRecord[]> 
 }
 
 export interface RecalledMemory extends MemoryRecord {
+  /** how well the memory matches the message (0–1): vector similarity and keyword match */
+  relevance: number;
+  /** ranking value: relevance, nudged by confidence and recency */
   score: number;
+  /** why it was recalled: it matches the message, or it is a standing rule kept in force in its own slots */
+  reason: "match" | "rule";
 }
 
+export interface RecallOptions {
+  text: string;
+  /** the message's embedding, or null (embeddings off or too slow): recall then runs on keywords alone */
+  vector: number[] | null;
+  /** memories recalled because they match the message (at most) */
+  limit: number;
+  /** relevance a memory needs to count as a match (vector-matched / keyword-only memories): below it, not recalled */
+  minRelevance?: { vector: number; keyword: number };
+  /** a match must also reach this share of the best match's relevance (drops a weak tail behind a clear answer) */
+  relativeCutoff?: number;
+  /** standing rules (explicit, constraint, avoid) kept in their own slots even when they don't match (at most) */
+  rules?: number;
+}
+
+/** a standing rule: something the user said to always / never do, or asked us to remember */
+const isRule = (m: Pick<MemoryRecord, "source" | "kind">) => m.source === "explicit" || m.kind === "constraint" || m.kind === "avoid";
+
 /**
- * Hybrid recall inside the owner's scope: explicit memories and constraints first, then
- * 0.45·vector similarity + 0.20·keyword match + 0.25·confidence + 0.10·recency (30-day half-life-ish decay).
- * The project / user filter runs first, so small scopes are scored exactly (no ANN approximation).
+ * Relevance-first recall inside the owner's scope (the project / user filter runs first, so another project's
+ * memories are never scored, and small scopes are scored exactly — no ANN approximation).
+ *
+ *   relevance = 0.8·vector similarity + 0.2·keyword match   (keyword match alone when there is no vector)
+ *   score     = relevance · (0.85 + 0.15·confidence) · (0.9 + 0.1·recency)
+ *
+ * Matches are the memories with relevance ≥ minRelevance (the keyword floor for a memory matched without a vector)
+ * and ≥ relativeCutoff × the best one, best score first, up to `limit`: an unrelated message recalls none. Standing
+ * rules that didn't match fill their own `rules` slots after them, so they stay in force without ever crowding out a
+ * memory that answers the message.
  */
-export async function recallMemories(owner: MemoryOwner, opts: { text: string; vector: number[] | null; limit: number }): Promise<RecalledMemory[]> {
+export async function recallMemories(owner: MemoryOwner, opts: RecallOptions): Promise<RecalledMemory[]> {
   const words = [...new Set(opts.text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])].slice(0, 24);
   const tsq = words.join(" | ");
-  const rows = await query<MemoryRow & { score: number }>(
-    `SELECT ${COLS},
-       0.45 * (CASE WHEN $3::halfvec IS NULL OR embedding IS NULL THEN 0 ELSE 1 - (embedding <=> $3::halfvec) END)
-     + 0.20 * (CASE WHEN $4 = '' THEN 0 ELSE LEAST(ts_rank(content_tsv, to_tsquery('simple', $4)) * 10, 1) END)
-     + 0.25 * confidence
-     + 0.10 * exp(-extract(epoch FROM now() - updated_at) / 2592000.0) AS score
-     FROM memories
-     WHERE (scope = 'project' AND project_id = $1) OR (scope = 'user' AND $2::text IS NOT NULL AND user_id = $2)
-     ORDER BY (source = 'explicit' OR kind = 'constraint') DESC, score DESC
-     LIMIT $5`,
-    [owner.projectId, owner.userId ?? null, opts.vector ? toVector(opts.vector) : null, tsq, opts.limit],
+  const hasVector = !!opts.vector;
+  const rows = await query<MemoryRow & { relevance: number; score: number; vec: number | null }>(
+    `WITH signals AS (
+       SELECT ${COLS},
+         CASE WHEN $4 = '' THEN 0 ELSE LEAST(ts_rank(content_tsv, to_tsquery('simple', $4)) * 10, 1) END AS kw,
+         CASE WHEN $3::halfvec IS NULL OR embedding IS NULL THEN NULL ELSE GREATEST(1 - (embedding <=> $3::halfvec), 0) END AS vec
+       FROM memories
+       WHERE (scope = 'project' AND project_id = $1) OR (scope = 'user' AND $2::text IS NOT NULL AND user_id = $2)
+     ), scored AS (
+       -- a memory still waiting for its vector is matched on keywords alone
+       SELECT *, CASE WHEN vec IS NULL THEN kw ELSE 0.8 * vec + 0.2 * kw END AS relevance FROM signals
+     )
+     SELECT *, relevance * (0.85 + 0.15 * confidence) * (0.9 + 0.1 * exp(-extract(epoch FROM now() - updated_at) / 2592000.0)) AS score
+     FROM scored
+     ORDER BY score DESC, confidence DESC, updated_at DESC
+     LIMIT 200`,
+    [owner.projectId, owner.userId ?? null, hasVector ? toVector(opts.vector!) : null, tsq],
   );
-  return rows.map((r) => ({ ...mapMemory(r), score: Number(r.score) }));
+  const all = rows.map((r) => ({ ...mapMemory(r), relevance: Number(r.relevance), score: Number(r.score), byVector: r.vec !== null }));
+  const floor = (m: { byVector: boolean }) => (m.byVector ? opts.minRelevance?.vector : opts.minRelevance?.keyword) ?? 0;
+  const best = Math.max(0, ...all.map((m) => m.relevance));
+  const cut = best * (opts.relativeCutoff ?? 0);
+  const matches = all.filter((m) => m.relevance > 0 && m.relevance >= floor(m) && m.relevance >= cut).slice(0, opts.limit);
+  const chosen = new Set(matches.map((m) => m.id));
+  const rules = all.filter((m) => !chosen.has(m.id) && isRule(m)).slice(0, opts.rules ?? 0);
+  const out = (m: (typeof all)[number], reason: RecalledMemory["reason"]): RecalledMemory => {
+    const { byVector: _, ...rest } = m;
+    return { ...rest, reason };
+  };
+  return [...matches.map((m) => out(m, "match")), ...rules.map((m) => out(m, "rule"))];
 }
 
 /** Recall bookkeeping (hit counts feed ranking and pruning). */

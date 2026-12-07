@@ -18,6 +18,7 @@ import {
   Smartphone,
   Sparkles,
   Sun,
+  Trash2,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -29,24 +30,29 @@ import { PanelShell } from "@/components/studio/tool-rail";
 import { api, type Registry } from "@/lib/api";
 import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
-import type { ProjectSummary } from "@backend/lib/types";
 import { TEMPLATES, type StartOptions, type TemplateId } from "@backend/lib/start-options";
 import type { Category } from "@backend/runtime/types";
 
-/** What the home rail can hand to the app: open a video, start one, or open the library on a search. */
+/** What the home rail can hand to the app: open a video, start one, open the videos page or the library on a search. */
 export interface HomeRailActions {
   onOpenProject: (id: string) => void;
   onStart: (start: { prompt: string; options?: StartOptions }) => void;
   onSearchLibrary: (query: string) => void;
   onNewVideo: () => void;
+  onOpenVideos: () => void;
+  /** open the Bin page (deleted videos, kept 30 days) */
+  onOpenBin: () => void;
 }
 
-type HomePanel = "videos" | "library" | "templates";
+type HomePanel = "library" | "templates";
+/** rail items: Videos and Bin are pages of their own (like the full Library), the others open a quick panel */
+type RailItem = HomePanel | "videos" | "bin";
 
-const ITEMS: { id: HomePanel; label: string; icon: LucideIcon }[] = [
+const ITEMS: { id: RailItem; label: string; icon: LucideIcon }[] = [
   { id: "videos", label: "Videos", icon: Film },
   { id: "library", label: "Library", icon: LayoutGrid },
   { id: "templates", label: "Templates", icon: Sparkles },
+  { id: "bin", label: "Bin", icon: Trash2 },
 ];
 
 // same look as the studio's tool rail
@@ -54,8 +60,8 @@ const RAIL_BUTTON =
   "flex h-14 w-[58px] flex-col items-center justify-center gap-1 rounded-lg text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none";
 
 /**
- * The left side nav of Home and Library, built like the video studio's: icon buttons with a label, each opening a panel
- * beside the rail (one at a time, Esc closes it); Home and Video studio navigate, New starts a video.
+ * The left side nav of Home, Videos and Library, built like the video studio's: icon buttons with a label, each opening
+ * a panel beside the rail (one at a time, Esc closes it); Home, Videos and Video studio navigate, New starts a video.
  */
 export function HomeRail({
   page,
@@ -65,8 +71,8 @@ export function HomeRail({
   onStudio,
   onSignOut,
 }: {
-  /** the page the rail sits beside: Home, Library, or the Studio's start screen */
-  page: "home" | "library" | "studio";
+  /** the page the rail sits beside: Home, Videos, Library, or the Studio's start screen */
+  page: "home" | "videos" | "library" | "studio" | "bin";
   session: Session;
   actions: HomeRailActions;
   onHome: () => void;
@@ -91,7 +97,6 @@ export function HomeRail({
   }, [panel]);
 
   const view: Record<HomePanel, { title: string; subtitle?: string; body: React.ReactNode }> = {
-    videos: { title: "Your videos", body: <VideosPanel onOpen={actions.onOpenProject} onNew={actions.onNewVideo} /> },
     library: { title: "Library", subtitle: "components", body: <LibraryPanel onSearch={actions.onSearchLibrary} /> },
     templates: { title: "Templates", subtitle: "start a video", body: <TemplatesPanel onStart={actions.onStart} /> },
   };
@@ -112,16 +117,23 @@ export function HomeRail({
           Home
         </button>
         {ITEMS.map(({ id, label, icon: Icon }) => {
-          // on the Library page, Library is the page itself (no quick panel): it just closes any open panel
-          const current = page === "library" && id === "library";
+          // Videos and (on the Library page) Library are pages: on their own page they just close any open panel
+          const current = (page === "library" && id === "library") || (page === "videos" && id === "videos") || (page === "bin" && id === "bin");
           const on = current ? !panel : panel === id;
+          const open = () => {
+            if (current) setPanel(null);
+            else if (id === "videos") actions.onOpenVideos();
+            else if (id === "bin") actions.onOpenBin();
+            else if (id === "library") actions.onSearchLibrary("");
+            else setPanel(on ? null : id);
+          };
           return (
             <button
               key={id}
               type="button"
               aria-pressed={current ? undefined : on}
               aria-current={current && on ? "page" : undefined}
-              onClick={() => (id === "library" && !current ? actions.onSearchLibrary("") : setPanel(current || on ? null : id))}
+              onClick={open}
               className={cn(RAIL_BUTTON, on && "bg-accent font-medium text-foreground")}
             >
               <Icon className={cn("size-5", on && "text-primary")} />
@@ -193,93 +205,6 @@ const initialsOf = (name: string) =>
     .join("") || "?";
 
 // ───────────────────────── panels ─────────────────────────
-
-const STAGE_LABEL: Record<ProjectSummary["stage"], string> = { outline: "Draft", outline_review: "Outline", designing: "In progress", complete: "Finished" };
-const STAGE_TONE: Record<ProjectSummary["stage"], string> = {
-  outline: "bg-muted-foreground/60",
-  outline_review: "bg-amber-500",
-  designing: "bg-sky-500",
-  complete: "bg-emerald-500",
-};
-
-function ago(iso: string) {
-  const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 60) return "just now";
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
-}
-
-function VideosPanel({ onOpen, onNew }: { onOpen: (id: string) => void; onNew: () => void }) {
-  const [items, setItems] = useState<ProjectSummary[] | null>(null);
-  const [error, setError] = useState(false);
-  const [query, setQuery] = useState("");
-  useEffect(() => {
-    let alive = true;
-    api
-      .projects()
-      .then((r) => alive && setItems(r.data))
-      .catch(() => alive && setError(true));
-    return () => {
-      alive = false;
-    };
-  }, []);
-  const q = query.trim().toLowerCase();
-  const shown = (items ?? []).filter((p) => !q || p.title.toLowerCase().includes(q));
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex flex-col gap-2 border-b p-3">
-        <Button size="sm" onClick={onNew}>
-          <Plus /> New video
-        </Button>
-        {!!items?.length && (
-          <div className="relative">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input aria-label="Search your videos" placeholder="Search your videos…" value={query} onChange={(e) => setQuery(e.target.value)} className="h-8 pl-8 text-sm" />
-          </div>
-        )}
-      </div>
-      <div className="min-h-0 flex-1 overflow-y-auto p-2 [scrollbar-width:thin]">
-        {error ? (
-          <p className="p-3 text-sm text-muted-foreground">Couldn&apos;t load your videos. Try again in a moment.</p>
-        ) : !items ? (
-          <p className="flex items-center gap-2 p-3 text-sm text-muted-foreground">
-            <Loader2 className="size-4 animate-spin" /> Loading…
-          </p>
-        ) : !items.length ? (
-          <p className="p-3 text-sm text-muted-foreground">No videos yet. Start one with New video or a template.</p>
-        ) : !shown.length ? (
-          <p className="p-3 text-sm text-muted-foreground">No videos match “{query}”.</p>
-        ) : (
-          <ul className="flex flex-col gap-0.5">
-            {shown.map((p) => (
-              <li key={p.id}>
-                <button
-                  onClick={() => onOpen(p.id)}
-                  className="group flex w-full flex-col gap-1 rounded-lg px-3 py-2 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                >
-                  <span className="flex items-center gap-2">
-                    <span className="min-w-0 flex-1 truncate text-sm font-medium group-hover:text-primary">{p.title}</span>
-                    <ArrowRight className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
-                  </span>
-                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    <span className={cn("size-1.5 rounded-full", STAGE_TONE[p.stage])} aria-hidden />
-                    {STAGE_LABEL[p.stage]}
-                    <span aria-hidden>·</span>
-                    {p.approvedCount}/{p.slideCount} slides
-                    <span aria-hidden>·</span>
-                    {ago(p.updatedAt)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </div>
-  );
-}
 
 const CATEGORY_LABEL: Record<Category, string> = {
   card: "Cards",

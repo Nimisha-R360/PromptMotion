@@ -246,4 +246,15 @@ body.pm-ui-on .pm-captions,body:not(.pm-playing) .pm-captions{bottom:calc(84px /
 .pm-unmute.show{display:flex}
 .pm-unmute:focus-visible{outline:2px solid #fff;outline-offset:2px}
 @media (prefers-reduced-motion: reduce){.pm-controls{transition:none}}
+
+/* Flow-style shot (Video output): full-frame clip, dark scrim, cinematic lower-third caption */
+.pm-shot-media{position:absolute;inset:0;margin:0;z-index:1;background:#000;overflow:hidden}
+.pm-shot-media video{width:100%;height:100%;object-fit:cover;display:block}
+.pm-shot-media::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.74) 0%,rgba(0,0,0,.32) 34%,rgba(0,0,0,0) 58%)}
+.pm-scene.pm-shot .pm-decor{display:none}
+.pm-scene.pm-shot .pm-content{flex-direction:column;justify-content:flex-end;align-items:flex-start;text-align:left;padding:0 140px 150px}
+.pm-shot-caption{display:flex;flex-direction:column;gap:16px;max-width:1360px}
+.pm-scene.pm-shot .pm-title{font-size:calc(72px * var(--pm-ts, 1))!important;color:#fff;text-shadow:0 4px 28px rgba(0,0,0,.55)}
+.pm-scene.pm-shot .pm-sub,.pm-scene.pm-shot .pm-body{font-size:34px;color:rgba(255,255,255,.88);max-width:1200px;text-shadow:0 2px 18px rgba(0,0,0,.5)}
+.pm-portrait .pm-scene.pm-shot .pm-content{padding:0 80px 160px}
 `;

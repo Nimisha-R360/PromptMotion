@@ -47,13 +47,16 @@ export interface Job {
 }
 
 /** Start a job, or null when another job is already running on this project (→ 409). */
-export async function startJob(projectId: string, kind: JobKind, label: string): Promise<Job | null> {
-  // a job left "running" by a stopped server no longer blocks the project
-  await exec(
+/** A job left "running" by a stopped server (no heartbeat for STALE_SECONDS) is marked failed, so it no longer blocks the project. */
+const failStaleJobs = (projectId: string) =>
+  exec(
     `UPDATE project_jobs SET status = 'failed', error = 'The server stopped while this was running.', finished_at = now()
       WHERE project_id = $1 AND status = 'running' AND heartbeat_at < now() - make_interval(secs => $2)`,
     [projectId, STALE_SECONDS],
   );
+
+export async function startJob(projectId: string, kind: JobKind, label: string): Promise<Job | null> {
+  await failStaleJobs(projectId);
   const id = nanoid(12);
   try {
     await exec(`INSERT INTO project_jobs (id, project_id, kind, status, label) VALUES ($1, $2, $3, 'running', $4)`, [id, projectId, kind, label]);
@@ -122,6 +125,8 @@ export async function cancelJob(projectId: string): Promise<boolean> {
 
 /** The project's running job, or its latest one (for a client reconnecting). */
 export async function latestJob(projectId: string): Promise<JobInfo | null> {
+  // a dead job must not keep the project "busy" (timeline edits refused, the studio waiting on it forever)
+  await failStaleJobs(projectId);
   const rows = await query<{ id: string; kind: JobKind; status: JobStatus; label: string | null; error: string | null; started_at: Date | string; finished_at: Date | string | null }>(
     `SELECT id, kind, status, label, error, started_at, finished_at FROM project_jobs WHERE project_id = $1
       ORDER BY (status = 'running') DESC, started_at DESC LIMIT 1`,

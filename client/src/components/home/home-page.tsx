@@ -267,6 +267,7 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
               onOpenProject={onOpenProject}
               onRenamed={(id, title) => setProjects((list) => list?.map((p) => (p.id === id ? { ...p, title } : p)) ?? null)}
               onDeleted={(id) => setProjects((list) => list?.filter((p) => p.id !== id) ?? null)}
+              onRestored={(p) => setProjects((list) => (list && !list.some((x) => x.id === p.id) ? [p, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : list))}
             />
             <div className="flex flex-col gap-6">
               {continueWith ? (
@@ -515,6 +516,7 @@ function YourVideos({
   onOpenProject,
   onRenamed,
   onDeleted,
+  onRestored,
 }: {
   projects: ProjectSummary[];
   filter: Filter;
@@ -522,6 +524,8 @@ function YourVideos({
   onOpenProject: (id: string) => void;
   onRenamed: (id: string, title: string) => void;
   onDeleted: (id: string) => void;
+  /** a deleted video came back from the Bin (Undo) */
+  onRestored: (p: ProjectSummary) => void;
 }) {
   const [query, setQuery] = useState("");
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -553,7 +557,20 @@ function YourVideos({
     try {
       await api.remove(p.id);
       onDeleted(p.id);
-      toast.success(`Deleted “${p.title}”`);
+      toast.success(`Moved “${p.title}” to the Bin`, {
+        description: "Restore it from the Bin within 30 days.",
+        action: {
+          label: "Undo",
+          onClick: () =>
+            void api
+              .restoreFromBin(p.id)
+              .then(() => {
+                onRestored(p);
+                toast.success(`Restored “${p.title}”`);
+              })
+              .catch((e: Error) => toast.error(e.message)),
+        },
+      });
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -669,7 +686,7 @@ function YourVideos({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{toDelete?.title}”?</AlertDialogTitle>
-            <AlertDialogDescription>This permanently removes the video, its slides, chat history and uploaded media. You can&apos;t undo this.</AlertDialogDescription>
+            <AlertDialogDescription>The video moves to the Bin with its slides, chat history and uploaded media. You can restore it from the Bin for 30 days, then it is deleted for good.</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

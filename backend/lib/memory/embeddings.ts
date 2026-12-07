@@ -51,6 +51,32 @@ async function openaiEmbed(texts: string[]): Promise<number[][]> {
 
 export const embeddingsEnabled = () => PROVIDER !== "off";
 
+/**
+ * How relevant a memory must be to be recalled for a message. Recall relevance is 0.8·cosine + 0.2·keyword match for a
+ * memory with a vector, keyword match alone for one without (embeddings off or slow, or a memory still waiting for
+ * its vector). The scale belongs to the embedding model, not the chat model, so the floors live here: switching the
+ * chat model (local → Claude) needs no recalibration; switching the embedding model needs the floors re-measured.
+ *
+ * local (all-MiniLM-L6-v2): calibrated on agents/tests/context-awareness.test.ts — the right memory scores a median
+ *   0.48 and the best wrong one 0.25. A lower floor (0.2) was measured too: more noise, no extra right memories.
+ *   Keyword match alone barely separates right from wrong (both ~0.12), so its floor only drops memories that share
+ *   no word with the message.
+ * openai (text-embedding-3-small): provisional, same values; recalibrate by running that test with
+ *   EMBEDDING_PROVIDER=openai before relying on it.
+ */
+export interface RelevanceFloor {
+  /** for memories matched with a vector */
+  vector: number;
+  /** for memories matched on keywords alone */
+  keyword: number;
+}
+const RELEVANCE_FLOORS: Record<string, RelevanceFloor> = {
+  local: { vector: 0.3, keyword: 0.05 },
+  openai: { vector: 0.3, keyword: 0.05 },
+};
+
+export const relevanceFloor = (): RelevanceFloor => RELEVANCE_FLOORS[PROVIDER] ?? RELEVANCE_FLOORS.local;
+
 /** One vector per text, or null when embeddings are off or unavailable (logged, never thrown). */
 export async function embed(texts: string[]): Promise<number[][] | null> {
   if (!texts.length || !embeddingsEnabled()) return null;

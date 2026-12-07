@@ -3,10 +3,10 @@ import { CancelledError } from "@agents/cancel";
 import { z } from "zod";
 import { Agent, Message, SlidingWindowConversationManager, SequentialToolExecutor, tool, type MessageData, type ToolContext } from "@strands-agents/sdk";
 import { DYNAMIC_MARKER, LocalGrammarModel } from "./model";
-import { composeReply, DirectorGuard, DirectorHarness, directTurn, isInfoQuestion, newTurn, parseSlideOrder, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
+import { composeReply, DirectorGuard, DirectorHarness, directTurn, isInfoQuestion, isOpeningPrompt, newTurn, parseSlideOrder, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
 import { assertSafe } from "@agents/moderation";
 import { DATA_RULE, leaksPrompt, neutralise, sanitize } from "@agents/injection";
-import { ActionError, applyComponent, changeTheme, deleteSlides, designSlide, editText, moveSlide, placeMedia, planOutline, removeBackdrop, setBackdrop, setClipBackdrop, splitSlide, swapSlides, type Reporter } from "@agents/actions";
+import { ActionError, applyComponent, changeTheme, deleteSlides, designScene, designSlide, editText, generateMedia, moveSlide, placeMedia, planOutline, removeBackdrop, setBackdrop, setClipBackdrop, splitSlide, swapSlides, type Reporter } from "@agents/actions";
 import { addMessage, getProject } from "@backend/lib/data/projects";
 import { nanoid } from "nanoid";
 import { commitWindow, getWindow } from "@backend/lib/data/memory";
@@ -73,6 +73,7 @@ Choose the tool:
 - a specific animation, effect, background or transition -> apply_component
 - put one of the user's uploaded images or video clips (MEDIA in PROJECT STATE) on a slide -> place_media
 - a real-world stock video playing behind a slide's text: add one or change what it shows ("search" + query), another one for the same words ("shuffle"), or take it off ("remove") -> background_video
+- the user asks for a generated picture or video clip of something ("make an image of a volcano for slide 2", "generate a video clip of waves here") -> generate_media with kind "image" or "video" and what to show
 - colour theme of the whole video -> change_theme
 - too much content on one slide -> split_slide
 - remove whole slides ("remove slide 2", "delete the pricing slide", "I don't need the last slide") -> delete_slide with their numbers
@@ -102,7 +103,7 @@ user: move slide 1 after slide 4
 {"thought":"Reorder: slide 1 goes after slide 4 -> move_slide","calls":[{"tool":"move_slide","args":{"slide":1,"position":"after","target":4}}],"reply":"Moving your first slide so it plays after slide 4.","suggestions":["Move it back","Remove slide 2"]}
 user: make it better
 {"thought":"Too vague: better how? -> ask_user with options","calls":[{"tool":"ask_user","args":{"question":"Happy to! What should change on slide 2 — the energy, the layout or the colours?","options":["More energetic","Different layout","Brighter colours"]}}],"reply":"","suggestions":[]}
-App facts: free stock videos (Pixabay / Pexels) or the user's own clips can play behind any slide's text; 80 core animation components (Remotion, anime.js, Motion, GSAP) plus ~870 remocn components (React/Remotion text effects, shader backgrounds, animated icons and full-frame UI scenes for "showcase" slides), 11 layouts, 6 visual styles, 8 themes; export as a video HTML file or an animated web page; desktop/tablet/mobile previews.`;
+App facts: free stock videos (Pixabay / Pexels) or the user's own clips can play behind any slide's text; 80 core animation components (Remotion, anime.js, Motion, GSAP) plus ~870 remocn components (React/Remotion text effects, shader backgrounds, animated icons and full-frame UI scenes for "showcase" slides), 11 layouts, 6 visual styles, 8 themes; output per slide: animated slides, a generated image or a generated video clip (chosen with the Slides / Image / Video selector in the chat); export as a video HTML file or an animated web page; desktop/tablet/mobile previews.`;
 
 /** The user messages of the few-shot examples in STATIC_PROMPT (eval cases must never copy them: evals/overlap.ts). */
 export const fewShotMessages = (): string[] => [...STATIC_PROMPT.matchAll(/^user: (.+)$/gm)].map((m) => m[1].trim());
@@ -140,6 +141,7 @@ export function stateBlock(p: Project, inView: number): string {
     `title: ${neutralise(p.title)} | source: ${p.mode === "upload" ? "uploaded slides" : "prompt"} | theme: ${p.theme} | mood: ${p.mood}`,
     hasStartOptions(p.options) ? `chosen at start: ${startOptionsLabel(p.options)}` : "",
     `stage: ${stage} | waiting for: ${waiting} | slide in view: ${inView + 1}`,
+    `output: ${p.output === "slides" ? "animated slides" : `every slide gets a generated ${p.output === "video" ? "video clip" : "image"} (designing a slide makes it)`}`,
     p.slides.length ? `slides:\n${lines.join("\n")}` : "slides: none yet",
     media.length ? `MEDIA uploaded by the user:\n${media.join("\n")}` : "",
     detail,
@@ -190,7 +192,8 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
         const res = await guard("design_slide", i, async () => {
           // only the user's Approve button accepts the outline — designing never approves it implicitly
           if ((await fresh()).stage === "outline_review") throw new ActionError(APPROVE_OUTLINE_FIRST);
-          return designSlide(projectId, idx(i.slide), i.feedback || undefined, r);
+          // the output mode decides: animated slide, or a generated image / video clip with the words laid out around it
+          return designScene(projectId, idx(i.slide), i.feedback || undefined, r);
         });
         if (res.ok) handBack(ctx, `slide ${i.slide}`);
         return res;
@@ -250,6 +253,21 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
           if (i.action === "remove") return removeBackdrop(projectId, idx(i.slide));
           if (i.action === "uploaded") return setClipBackdrop(projectId, idx(i.slide), resolveMedia(await fresh(), i.query.trim() || "video"));
           return setBackdrop(projectId, idx(i.slide), { query: i.action === "search" ? i.query : undefined, shuffle: i.action === "shuffle" }, r);
+        });
+        if (res.ok) handBack(ctx, `slide ${i.slide}`);
+        return res;
+      },
+    }),
+    tool({
+      name: "generate_media",
+      description:
+        "Generate a new image or video clip for a slide with the image / video model and lay the slide out around it. kind: image or video. description: what it should show, in the user's words (no text in the picture).",
+      inputSchema: z.object({ slide: slideNo, kind: z.enum(["image", "video"]), description: z.string() }),
+      callback: async (i, ctx) => {
+        // description is grounded in the user's message by DirectorGuard before the call runs
+        const res = await guard("generate_media", i, async () => {
+          if ((await fresh()).stage === "outline_review") throw new ActionError(APPROVE_OUTLINE_FIRST);
+          return generateMedia(projectId, idx(i.slide), i.kind, { description: i.description || undefined }, r);
         });
         if (res.ok) handBack(ctx, `slide ${i.slide}`);
         return res;
@@ -547,6 +565,17 @@ export async function runAgentTurn(
     events.tool("place_media", { slide: at + 1, media: attached.length });
     const res = await placeMedia(projectId, at, attached, message, r);
     await postReply(directTurn(projectId, message, "place_media", { slide: at + 1 }, res));
+    return { via: "agent", tools: used };
+  }
+
+  // No outline yet: the request has one sensible action — plan the outline from it. Done directly (like attachments):
+  // given the choice, a small model keeps asking about the title instead ("Is this the full title or a subtitle?"),
+  // and the answers can't help because the outline is planned from the original request. Questions still go to the model,
+  // except the opening prompt itself: it is the video's topic even when phrased as a question ("How credit score works?").
+  if (project.mode === "prompt" && project.stage === "outline" && (!isInfoQuestion(message) || isOpeningPrompt(project, message))) {
+    events.tool("plan_outline", {});
+    const res = await planOutline(projectId, undefined, r);
+    await postReply(directTurn(projectId, message, "plan_outline", {}, res));
     return { via: "agent", tools: used };
   }
 

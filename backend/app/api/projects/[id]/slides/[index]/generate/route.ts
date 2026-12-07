@@ -2,17 +2,18 @@ import { z } from "zod";
 import { apiError, sse } from "@/lib/api";
 import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
-import { designSlide } from "@agents/actions";
+import { ActionError, designScene } from "@agents/actions";
 import { setActivity } from "@agents/llm";
 import { trackPrompt } from "@agents/usage";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+// an image / video slide waits for the generator (can take minutes)
+export const maxDuration = 5400;
 
 const Body = z.object({ feedback: z.string().trim().max(2000).optional() });
 type Ctx = { params: Promise<{ id: string; index: string }> };
 
-/** Design (or redesign with feedback) one slide — streamed as SSE. */
+/** Design (or redesign with feedback) one slide — streamed as SSE. Follows the project's output mode (slides / image / video). */
 export async function POST(req: Request, { params }: Ctx) {
   const { id, index: idxStr } = await params;
   const index = Number(idxStr);
@@ -34,7 +35,7 @@ export async function POST(req: Request, { params }: Ctx) {
       await job.run(async () => {
         if (feedback) await addMessage(id, "user", "text", feedback, { index });
         await trackPrompt(id, () =>
-          designSlide(id, index, feedback, {
+          designScene(id, index, feedback, {
             status: (phase, text) => {
               setActivity({ projectId: id, phase, label: text });
               job.setLabel(text);
@@ -45,6 +46,11 @@ export async function POST(req: Request, { params }: Ctx) {
         );
         send("done", await getProject(id));
       });
+    } catch (e) {
+      // e.g. the image / video generator isn't set up: say so in the chat (like the agent route)
+      if (!(e instanceof ActionError)) throw e;
+      await addMessage(id, "assistant", "text", e.message);
+      send("done", await getProject(id));
     } finally {
       clearInterval(beat);
       setActivity(null);

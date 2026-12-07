@@ -14,7 +14,7 @@ import {
   type StreamOptions,
   type ToolSpec,
 } from "@strands-agents/sdk";
-import { chatJson } from "@agents/llm";
+import { chatJson, LLM_MODEL } from "@agents/llm";
 
 /**
  * Strands model provider for the local llama.cpp server (Qwen2.5-3B-Instruct).
@@ -63,7 +63,7 @@ export class LocalGrammarModel extends Model<LocalGrammarModelConfig> {
   constructor(config: LocalGrammarModelConfig = {}) {
     super();
     // thought + calls + reply + suggestions are length-capped by the schema, so ~420 tokens is a hard ceiling
-    this.config = { modelId: "qwen2.5-3b-instruct", maxTokens: 420, temperature: 0.25, maxCalls: 3, ...config };
+    this.config = { modelId: LLM_MODEL, maxTokens: 420, temperature: 0.25, maxCalls: 3, ...config };
   }
   updateConfig(c: LocalGrammarModelConfig) {
     this.config = { ...this.config, ...c };

@@ -74,6 +74,16 @@ export const isInfoQuestion = (m: string) =>
   /\?\s*$/.test(m.trim()) && /^\s*(why|what|which|who|when|where|is|are|does|do|did|was|were|how (?!about)\w+)\b/i.test(m) && !/^\s*(can|could|would|will) you\b/i.test(m);
 
 /**
+ * The prompt the project was created from, before any outline exists: it is the video's topic even when phrased as a
+ * question ("How credit score works?"). Decided by the message's role, not its wording — later questions about the
+ * project, its slides or the app still go to answer_question.
+ */
+export const isOpeningPrompt = (p: Project, m: string) => {
+  const norm = (t: string) => t.trim().replace(/\s+/g, " ").toLowerCase();
+  return p.mode === "prompt" && p.stage === "outline" && !p.slides.length && !!norm(m) && norm(sanitize(p.prompt ?? "")) === norm(m);
+};
+
+/**
  * The feedback a design tool acts on must come from what the user just said. A 3B model sometimes copies older text
  * from its history (e.g. the original video request) into `feedback`; keep the model's wording only when it is drawn
  * from the current message (e.g. "more energetic" out of "switch to sunset and make slide 2 more energetic").
@@ -242,6 +252,8 @@ export function toolsFor<T extends { name: string }>(project: Project, message: 
   if (designing) allowed.add("design_slide");
   if (designing && project.slides.some((s) => s.spec)) ["edit_text", "apply_component", "split_slide", "background_video"].forEach((t) => allowed.add(t));
   if (designing && project.media.length) allowed.add("place_media");
+  // the image / video agents: a generated picture or clip for a slide
+  if (designing) allowed.add("generate_media");
   // removing / reordering slides works on the outline and on designed slides alike
   if (project.stage !== "outline" && project.slides.length) ["delete_slide", "move_slide"].forEach((t) => allowed.add(t));
   return all.filter((t) => allowed.has(t.name));
@@ -249,7 +261,7 @@ export function toolsFor<T extends { name: string }>(project: Project, message: 
 
 // ───────────────────────── intervention: check each call before it runs ─────────────────────────
 
-const SLIDE_TOOLS = new Set(["design_slide", "edit_text", "apply_component", "place_media", "split_slide", "background_video"]);
+const SLIDE_TOOLS = new Set(["design_slide", "edit_text", "apply_component", "place_media", "split_slide", "background_video", "generate_media"]);
 const NEEDS_DESIGN = new Set(["edit_text", "apply_component", "split_slide", "background_video"]);
 const GROUNDED = new Set(["plan_outline", "design_slide", "place_media"]);
 
@@ -366,6 +378,13 @@ export class DirectorGuard extends InterventionHandler {
     if (name === "plan_outline" && (p.stage === "designing" || p.stage === "complete"))
       return { type: "deny" as const, reason: "The outline is already approved — change slides with design_slide or edit_text." };
 
+    // what a generated image / clip shows must come from what the user said (and never carries injected orders)
+    if (name === "generate_media" && typeof input.description === "string") {
+      const description = groundFeedback(input.description, this.turn.message);
+      if (description !== input.description)
+        return { type: "transform" as const, apply: () => void (event.toolUse.input = { ...input, description }), reason: "description grounded in the user's message" };
+    }
+
     if (GROUNDED.has(name)) {
       const feedback = groundFeedback(typeof input.feedback === "string" ? input.feedback : undefined, this.turn.message);
       if (feedback !== input.feedback)
@@ -431,7 +450,7 @@ export class DirectorHarness implements Plugin {
 // ───────────────────────── reply + suggestions ─────────────────────────
 
 const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|background_video|change_theme|split_slide|delete_slide|move_slide|answer_question|ask_user)\b/;
+const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|background_video|generate_media|change_theme|split_slide|delete_slide|move_slide|answer_question|ask_user)\b/;
 
 /** tools whose reply is built from the action's result (what was removed / the new order) */
 const STRUCTURAL = new Set(["delete_slide", "move_slide", "swap_slides"]);
@@ -524,6 +543,8 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
         : r.source === "upload"
           ? `Your video “${String(r.query ?? "clip")}” now plays behind slide ${n}. Want it on another slide too?`
           : `Slide ${n} now has “${String(r.query ?? "a stock video")}” playing behind it, by ${String(r.by ?? "a stock creator")} on ${r.source === "pexels" ? "Pexels" : "Pixabay"}. Want another one?`;
+    case "generate_media":
+      return `I made a new ${c.input.kind === "image" ? "image" : "video clip"} for slide ${n} and laid the slide out around it. Keep it, or should I try another take?`;
     case "change_theme":
       return "The whole video now uses the new theme. Want to compare it with another one?";
     case "split_slide":

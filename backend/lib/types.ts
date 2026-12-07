@@ -8,6 +8,13 @@ export type SlideStatus = "pending" | "review" | "approved";
 export type Mood = "calm" | "energetic" | "playful" | "elegant" | "techy" | "bold";
 export const MOODS: Mood[] = ["energetic", "calm", "playful", "elegant", "techy", "bold"];
 
+/**
+ * What each slide (scene) is made of, chosen in the chat: animated slides only (the original studio), or slides with a
+ * generated image or a generated video clip as their visual (the image / video agents, agents/generate.ts).
+ */
+export const OUTPUT_MODES = ["slides", "image", "video"] as const;
+export type OutputMode = (typeof OUTPUT_MODES)[number];
+
 /** What a slide should say — from the LLM outline (prompt mode) or parsed from an upload. */
 export interface SlideBrief {
   layout?: Layout;
@@ -26,6 +33,8 @@ export interface SlideBrief {
   locked?: boolean;
   /** a few words for a stock video behind this slide (from the outline), e.g. "solar panels on a roof" */
   footage?: string;
+  /** the latest generated image / clip for this slide: its prompt (regenerating with feedback starts from it) */
+  shot?: { kind: "image" | "video"; prompt: string; provider: string; model: string; ref: string };
 }
 
 /** Text edits typed by the user (click-to-edit). Each field present replaces the slide's text exactly. */
@@ -70,6 +79,12 @@ export interface ProjectSummary {
   updatedAt: string;
 }
 
+/** A deleted video waiting in the Bin: restorable until `purgeAt`, then removed for good. */
+export interface BinItem extends ProjectSummary {
+  deletedAt: string;
+  purgeAt: string;
+}
+
 /** An image or video clip the user uploaded to a project, for the agent to place on slides. */
 export interface MediaAsset {
   /** `asset:<id>` — what slides store */
@@ -92,6 +107,8 @@ export interface Project {
   sourceName: string | null;
   /** start-screen options: template, audience, slide count, mood, language */
   options: StartOptions;
+  /** what each slide is made of: slides only, or a generated image / video per slide (chosen in the chat) */
+  output: OutputMode;
   /** voiceover settings */
   voiceover: VoiceSettings;
   createdAt: string;

@@ -3,7 +3,7 @@ import { nanoid } from "nanoid";
 import { exec, one, query, tx, type Db } from "@/lib/db";
 import { listMedia } from "@/lib/assets";
 import type { SlideSpec } from "@/runtime/types";
-import type { Message, Mood, Project, ProjectMode, ProjectStage, ProjectSummary, Slide, SlideBrief, SlideStatus } from "@/lib/types";
+import { OUTPUT_MODES, type Message, type Mood, type OutputMode, type Project, type ProjectMode, type ProjectStage, type ProjectSummary, type BinItem, type Slide, type SlideBrief, type SlideStatus } from "@/lib/types";
 import { parseStartOptions, type StartOptions } from "@/lib/start-options";
 import { parseVoiceSettings, type VoiceSettings } from "@/lib/voice/voices";
 
@@ -80,6 +80,17 @@ export async function createProject(input: {
   return id;
 }
 
+/** The output mode is kept in the options column next to the start options, but read on its own. */
+function readOutput(v: unknown): OutputMode {
+  const o = v && typeof v === "object" ? (v as { output?: unknown }).output : undefined;
+  return OUTPUT_MODES.includes(o as OutputMode) ? (o as OutputMode) : "slides";
+}
+
+/** Choose what each slide is made of: animated slides only, or a generated image / video clip per slide. */
+export async function setOutputMode(id: string, output: OutputMode) {
+  await exec(`UPDATE projects SET options = options || jsonb_build_object('output', $2::text), updated_at = now() WHERE id = $1`, [id, output]);
+}
+
 function readOptions(v: unknown): StartOptions {
   try {
     return parseStartOptions(v ?? {});
@@ -105,7 +116,8 @@ export async function setVoiceover(id: string, patch: Partial<VoiceSettings>): P
 }
 
 export async function getProject(id: string): Promise<Project | null> {
-  const p = await one<ProjectRow>(`SELECT * FROM projects WHERE id = $1`, [id]);
+  // a project in the Bin is gone for everything but the Bin itself
+  const p = await one<ProjectRow>(`SELECT * FROM projects WHERE id = $1 AND deleted_at IS NULL`, [id]);
   if (!p) return null;
   const [slides, messages, media] = await Promise.all([
     query<SlideRow>(`SELECT * FROM slides WHERE project_id = $1 ORDER BY idx`, [id]),
@@ -123,6 +135,7 @@ export async function getProject(id: string): Promise<Project | null> {
     currentIndex: p.current_index,
     sourceName: p.source_name,
     options: readOptions(p.options),
+    output: readOutput(p.options),
     voiceover: readVoice(p.voice),
     createdAt: p.created_at,
     updatedAt: p.updated_at,
@@ -138,6 +151,7 @@ export async function listProjects(limit = 50): Promise<ProjectSummary[]> {
             COUNT(s.id) AS slide_count,
             COUNT(s.id) FILTER (WHERE s.status = 'approved') AS approved_count
      FROM projects p LEFT JOIN slides s ON s.project_id = p.id
+     WHERE p.deleted_at IS NULL
      GROUP BY p.id ORDER BY p.updated_at DESC LIMIT $1`,
     [limit],
   );
@@ -155,6 +169,58 @@ export async function listProjects(limit = 50): Promise<ProjectSummary[]> {
 
 export async function deleteProject(id: string): Promise<boolean> {
   return (await exec(`DELETE FROM projects WHERE id = $1`, [id])) > 0;
+}
+
+// ───────────────────────── Bin ─────────────────────────
+
+/** how long a deleted video stays in the Bin before it is removed for good */
+export const BIN_DAYS = 30;
+
+/** Delete a video: it moves to the Bin (restorable for BIN_DAYS days). */
+export async function moveProjectToBin(id: string): Promise<boolean> {
+  return (await exec(`UPDATE projects SET deleted_at = now() WHERE id = $1 AND deleted_at IS NULL`, [id])) > 0;
+}
+
+/** Take a video out of the Bin, as it was. */
+export async function restoreProjectFromBin(id: string): Promise<boolean> {
+  return (await exec(`UPDATE projects SET deleted_at = NULL WHERE id = $1 AND deleted_at IS NOT NULL`, [id])) > 0;
+}
+
+/** Remove a video in the Bin for good (slides, chat, jobs and memory go with it: ON DELETE CASCADE). */
+export async function deleteProjectFromBin(id: string): Promise<boolean> {
+  return (await exec(`DELETE FROM projects WHERE id = $1 AND deleted_at IS NOT NULL`, [id])) > 0;
+}
+
+/** Remove every video that has been in the Bin for BIN_DAYS days; returns their ids (their files go next). */
+export async function purgeExpiredBin(): Promise<string[]> {
+  const rows = await query<{ id: string }>(`DELETE FROM projects WHERE deleted_at IS NOT NULL AND deleted_at < now() - make_interval(days => $1) RETURNING id`, [BIN_DAYS]);
+  return rows.map((r) => r.id);
+}
+
+/** The videos in the Bin, most recently deleted first. */
+export async function listBin(limit = 200): Promise<BinItem[]> {
+  const rows = await query<ProjectRow & { slide_count: number; approved_count: number; deleted_at: string; purge_at: string }>(
+    `SELECT p.id, p.title, p.mode, p.stage, p.theme, p.updated_at, p.deleted_at,
+            p.deleted_at + make_interval(days => $2) AS purge_at,
+            COUNT(s.id) AS slide_count,
+            COUNT(s.id) FILTER (WHERE s.status = 'approved') AS approved_count
+     FROM projects p LEFT JOIN slides s ON s.project_id = p.id
+     WHERE p.deleted_at IS NOT NULL
+     GROUP BY p.id ORDER BY p.deleted_at DESC LIMIT $1`,
+    [limit, BIN_DAYS],
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    title: r.title,
+    mode: r.mode,
+    stage: r.stage,
+    theme: r.theme,
+    slideCount: r.slide_count,
+    approvedCount: r.approved_count,
+    updatedAt: r.updated_at,
+    deletedAt: r.deleted_at,
+    purgeAt: r.purge_at,
+  }));
 }
 
 const PROJECT_COLS = { title: "title", theme: "theme", mood: "mood", stage: "stage", currentIndex: "current_index", prompt: "prompt" } as const;
@@ -222,6 +288,31 @@ export async function moveSlideTo(projectId: string, from: number, to: number) {
     await exec(`UPDATE slides SET idx = -(idx + $4) - 1 WHERE project_id = $1 AND idx BETWEEN $2 AND $3`, [projectId, lo, hi, step], db);
     await exec(`UPDATE slides SET idx = -(idx + 1) WHERE project_id = $1 AND idx < 0 AND idx <> $2`, [projectId, PARK], db);
     await exec(`UPDATE slides SET idx = $3 WHERE project_id = $1 AND idx = $2`, [projectId, PARK, to], db);
+    await touch(projectId, db);
+  });
+}
+
+/** Everything needed to put a removed slide back exactly as it was (timeline undo). */
+export interface SlideSnapshot {
+  brief: SlideBrief;
+  spec: SlideSpec | null;
+  status: SlideStatus;
+  revision: number;
+  history: unknown[];
+}
+
+export async function snapshotSlide(projectId: string, index: number): Promise<SlideSnapshot | null> {
+  const r = await one<SlideRow>(`SELECT * FROM slides WHERE project_id = $1 AND idx = $2`, [projectId, index]);
+  return r ? { brief: r.brief, spec: r.spec, status: r.status, revision: r.revision, history: r.history ?? [] } : null;
+}
+
+/** Put a removed slide back at position `index` (later slides move down by one), with its design, status and history. */
+export async function restoreSlideAt(projectId: string, index: number, s: SlideSnapshot) {
+  await tx(async (db) => {
+    // two-step shift keeps UNIQUE(project_id, idx) satisfied
+    await exec(`UPDATE slides SET idx = -(idx + 1) - 1 WHERE project_id = $1 AND idx >= $2`, [projectId, index], db);
+    await exec(`UPDATE slides SET idx = -idx - 1 WHERE project_id = $1 AND idx < 0`, [projectId], db);
+    await exec(`INSERT INTO slides (project_id, idx, brief, spec, status, revision, history) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [projectId, index, json(s.brief), json(s.spec), s.status, s.revision, json(s.history)], db);
     await touch(projectId, db);
   });
 }

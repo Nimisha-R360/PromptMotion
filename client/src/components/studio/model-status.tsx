@@ -21,6 +21,7 @@ export const PHASE_LABEL: Record<string, string> = {
   validating: "Validating",
   narrating: "Writing voiceover",
   recording: "Recording voiceover",
+  generating: "Generating video clip",
   waiting: "Waiting for you",
 };
 

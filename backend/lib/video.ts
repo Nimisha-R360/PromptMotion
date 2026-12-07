@@ -15,7 +15,7 @@ export async function buildVideoSpec(
   index = 0,
   format: "video" | "web" = "video",
   /** linkVideo: background videos stream from this server instead of being inlined (studio preview) */
-  opts: { editable?: boolean; linkVideo?: boolean } = {},
+  opts: { editable?: boolean; linkVideo?: boolean; bare?: boolean; controls?: boolean } = {},
 ): Promise<VideoSpec | null> {
   // a web page always shows every designed section; the selected slide is scrolled into view
   if (format === "web" && scope === "slide") scope = "all";
@@ -41,5 +41,7 @@ export async function buildVideoSpec(
     captions: voice && project.voiceover.captions,
     // studio preview: clicking a text opens the text editor for that slide
     ...(opts.editable ? { editable: true, refs: pick.map((s) => s.index) } : {}),
+    ...(opts.bare ? { bare: true } : {}),
+    ...(opts.controls === false ? { controls: false } : {}),
   };
 }

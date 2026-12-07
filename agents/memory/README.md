@@ -20,14 +20,26 @@ is small, typed and keyed, and it never blocks a turn: every memory step fails o
 
 ## Read path (each turn): `context.ts`
 
-`loadMemoryContext()` builds the memory part of the prompt within the model's `MemoryProfile` budgets (`profile.ts`:
-the local 3B model gets a 10-message window and a ~600-character memory block, cloud models get 30 messages and
-~2,400 characters):
+`loadMemoryContext()` builds the memory part of the prompt within the model's `MemoryProfile` budgets (`profile.ts`).
+Claude is the production model and uses the cloud profile; the local 3B model is for development only:
+
+| Profile | Window | Matches | Near-best cut-off | Rule slots | Memory block |
+|---|---|---|---|---|---|
+| cloud (production: Claude, also ChatGPT / Groq) | 30 messages | up to 20 | none | 6 | ~2,400 chars |
+| local (development: 3B model) | 10 messages | up to 6 | 60% of the best match | 2 | ~600 chars |
 
 1. window + summary from `agent_memory`
-2. recall from `memories`, filtered by owner first (project, later also user), ranked by
-   `explicit/constraint first, then 0.45·vector similarity + 0.20·keyword match + 0.25·confidence + 0.10·recency`.
-   The message is embedded within a 250–400 ms budget; past that, recall runs on keywords alone.
+2. **relevance-first recall** from `memories` (`recallMemories`), filtered by owner first (project, later also user):
+   - `relevance = 0.8·vector similarity + 0.2·keyword match` (keyword match alone for a memory without a vector yet,
+     or when the message couldn't be embedded within the 250–400 ms budget)
+   - `score = relevance · (0.85 + 0.15·confidence) · (0.9 + 0.1·recency)`: confidence and recency only nudge it
+   - **matches**: relevance ≥ the floor, best score first, up to the profile's limit. An unrelated message recalls
+     nothing. The floors belong to the embedding model, not the chat model (`relevanceFloor()` in
+     `backend/lib/memory/embeddings.ts`, calibrated with `agents/tests/context-awareness.test.ts`), so moving from the
+     local model to Claude needs no recalibration; changing the embedding model does.
+   - **standing rules** (explicit memories, constraints, avoids) that didn't match fill their own slots after the
+     matches: they stay in force without crowding out the memory that answers the message.
+   - the block is packed within its character budget; a memory that doesn't fit is skipped, the next ones still go in.
 3. components the user keeps rejecting (`memory_signals`: rejected ≥ 2 and more often than approved)
 
 The block goes into the dynamic part of the Director's system prompt, after the project state. The slide designer

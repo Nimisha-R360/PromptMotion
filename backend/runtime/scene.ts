@@ -145,8 +145,10 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   const body = spec.body ? tag(h("p", "pm-body", spec.body), "body") : null;
   const kicker = h("div", "pm-kicker");
 
+  // Flow-style shot (Video output): the generated clip fills the frame, the words are a short caption over it
+  const shot = !!spec.fullFrame && !!spec.image && isVideoSrc(spec.image);
   // Onda / Magic UI card: drawn by its add-on bundle (only on pages that include it) into `host`, filled with the slide's words
-  const card = isCardId(spec.card) && cardAddon(spec.card) ? spec.card : undefined;
+  const card = !shot && isCardId(spec.card) && cardAddon(spec.card) ? spec.card : undefined;
   const mode: CardMode | null = card ? cardMode(card, spec) : null;
   const host = card ? h("div", `pm-card-host pm-card-${mode}`) : null;
   if (card && host) {
@@ -162,7 +164,24 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   const bulletList = lists ? (spec.bullets ?? []).slice(0, 6) : [];
   const itemList = lists ? (spec.items ?? []).slice(0, 5) : [];
 
-  if (mode === "full" && host) {
+  if (shot) {
+    el.classList.add("pm-shot");
+    const fig = h("figure", "pm-shot-media");
+    video = h("video") as HTMLVideoElement;
+    Object.assign(video, { src: spec.image, muted: true, playsInline: true, preload: "auto", loop: false });
+    video.setAttribute("aria-label", spec.imageAlt || spec.title);
+    fig.appendChild(video);
+    el.insertBefore(fig, content);
+    // caption: the title and one line (subtitle, else body) — no lists over a cinematic shot
+    const caption = h("div", "pm-shot-caption");
+    caption.append(title);
+    const line = sub ?? body;
+    if (line) {
+      caption.append(line);
+      blocks.push(line);
+    }
+    content.append(caption);
+  } else if (mode === "full" && host) {
     content.append(host);
   } else if (mode === "list" && host) {
     content.append(title);

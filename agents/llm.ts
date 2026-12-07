@@ -31,6 +31,7 @@ export type LlmPhase =
   | "validating"
   | "narrating" // writing a slide's voiceover
   | "recording" // the voice model is speaking it
+  | "generating" // the video model is making a clip
   | "waiting"; // waiting for the user's approval / answer
 export interface LlmActivity {
   projectId: string | null;

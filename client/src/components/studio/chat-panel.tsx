@@ -1,14 +1,14 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Download, Film, Loader2, Square, MessageSquare, PanelRightClose, Paperclip, Plus, RefreshCw, SendHorizontal, TriangleAlert, CircleCheck, ListChecks, Sparkles, MessageCircleQuestion, X, Clapperboard } from "lucide-react";
+import { Check, Download, Film, Loader2, Square, MessageSquare, PanelRightClose, Paperclip, Plus, RefreshCw, SendHorizontal, TriangleAlert, CircleCheck, ListChecks, Sparkles, MessageCircleQuestion, X, Clapperboard, Presentation, Image as ImageIcon, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
-import { isMediaFile, mediaUrl, type LlmProvider } from "@/lib/api";
+import { api, isMediaFile, mediaUrl, type GeneratorStatus, type LlmProvider } from "@/lib/api";
 import type { Studio } from "@/hooks/use-studio";
-import type { Message, Project } from "@backend/lib/types";
+import type { Message, OutputMode, Project } from "@backend/lib/types";
 import { hasStartOptions, parseStartOptions, startOptionsLabel } from "@backend/lib/start-options";
 import type { Framework } from "@backend/runtime/types";
 import { FrameworkDot } from "./library-panel";
@@ -31,6 +31,65 @@ function Rich({ text }: { text: string }) {
         ),
       )}
     </>
+  );
+}
+
+/** Ask what the image / clip should show (optional), then generate it with the image / video agent. Cancel = do nothing. */
+export function askMedia(studio: Studio, index: number, kind: "image" | "video") {
+  const what = kind === "video" ? "video clip" : "image";
+  const text = window.prompt(
+    `Describe the ${what} for slide ${index + 1} (subject, setting, light${kind === "video" ? ", camera motion" : ""}).\nLeave empty to write it from the slide.${kind === "video" ? "\nA clip can take a few minutes; you can press Stop." : ""}`,
+    "",
+  );
+  if (text !== null) void studio.generateMedia(index, kind, text.trim() || undefined);
+}
+
+const OUTPUTS: { id: OutputMode; label: string; icon: LucideIcon; hint: string }[] = [
+  { id: "slides", label: "Slides", icon: Presentation, hint: "Animated slides: text, charts and effects" },
+  { id: "image", label: "Image", icon: ImageIcon, hint: "Each slide gets a generated image, with its words laid out around it" },
+  { id: "video", label: "Video", icon: Clapperboard, hint: "Each slide gets a generated video clip, with its words laid out around it" },
+];
+
+/** What each slide is made of: animated slides, or a generated image / video clip per slide (the image / video agents). */
+function OutputSelector({ studio }: { studio: Studio }) {
+  const [gen, setGen] = useState<GeneratorStatus | null>(null);
+  useEffect(() => {
+    api.generators().then(setGen).catch(() => setGen(null));
+  }, [studio.output]);
+  const active = studio.output !== "slides" ? gen?.[studio.output] : undefined;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 border-t px-3 pt-2" role="radiogroup" aria-label="What each slide is made of">
+      <span className="mr-0.5 text-[11px] text-muted-foreground">Make</span>
+      {OUTPUTS.map((o) => {
+        const on = studio.output === o.id;
+        const st = o.id === "slides" ? undefined : gen?.[o.id];
+        return (
+          <button
+            key={o.id}
+            type="button"
+            role="radio"
+            aria-checked={on}
+            disabled={!!studio.busy}
+            onClick={() => void studio.setOutput(o.id)}
+            title={`${o.hint}${st ? ` · ${st.provider}${st.ready ? "" : ` — not ready: ${st.hint ?? "check the settings"}`}` : ""}`}
+            className={cn(
+              "flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:opacity-50",
+              on ? "border-primary bg-primary/10 text-foreground" : "text-muted-foreground hover:border-primary/50 hover:text-foreground",
+            )}
+          >
+            <o.icon className="size-3.5" />
+            {o.label}
+            {st && !st.ready && <span className="size-1.5 rounded-full bg-amber-400" aria-label="not ready" />}
+          </button>
+        );
+      })}
+      {active && (
+        <span className={cn("ml-auto truncate text-[10px]", active.ready ? "text-muted-foreground" : "text-amber-500")}>
+          {active.provider}
+          {active.ready ? "" : ` — ${active.hint ?? "not ready"}`}
+        </span>
+      )}
+    </div>
   );
 }
 
@@ -212,6 +271,8 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
           ))}
         </div>
       )}
+
+      <OutputSelector studio={studio} />
 
       <form
         className="flex min-w-0 items-end gap-2 p-3"
@@ -481,6 +542,12 @@ function AssistantMessage({ m, project, studio, actionable, latest, onRevise }: 
               </Button>
               <Button size="sm" variant="outline" onClick={() => studio.redesign(index, "")} disabled={!!studio.busy}>
                 <RefreshCw /> Redesign
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => askMedia(studio, index, "image")} disabled={!!studio.busy} title="Generate an image for this slide (image agent)">
+                <ImageIcon /> Image
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => askMedia(studio, index, "video")} disabled={!!studio.busy} title="Generate a video clip for this slide (video agent)">
+                <Clapperboard /> Video clip
               </Button>
             </div>
           </div>
