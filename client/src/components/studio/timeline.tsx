@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Copy, Film, Mic, Minus, MoreHorizontal, Pause, Play, Plus, Redo2, SkipBack, StepBack, StepForward, Trash2, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeftRight, ChevronLeft, ChevronRight, Copy, Film, Lightbulb, Loader2, Mic, Minus, MoreHorizontal, Pause, Play, Plus, Redo2, SkipBack, Sparkles, StepBack, StepForward, Trash2, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { Registry } from "@/lib/api";
 import type { Theme } from "@backend/runtime/themes";
@@ -67,6 +69,8 @@ export function Timeline({
   canRedo,
   onUndo,
   onRedo,
+  onAdd,
+  generating,
 }: {
   project: Project;
   theme?: Theme;
@@ -90,6 +94,10 @@ export function Timeline({
   canRedo: boolean;
   onUndo: () => void;
   onRedo: () => void;
+  /** the +: add a slide after `after` and design it (from a description, or the story's next slide without one) */
+  onAdd: (after: number, prompt?: string) => void;
+  /** the slide the AI is designing right now (its placeholder shows the progress) */
+  generating: number | null;
 }) {
   const designed = useMemo(() => project.slides.filter((s) => s.spec), [project.slides]);
   const pending = project.slides.filter((s) => !s.spec);
@@ -608,36 +616,40 @@ export function Timeline({
               );
             })}
             {/* slides still to design: they join the timeline once designed */}
-            {pending.map((s, i) => (
-              <li
-                key={s.id}
-                className="absolute top-0 flex h-full w-28 items-center justify-center rounded-xl border border-dashed border-muted-foreground/40 px-2 text-center text-[10px] leading-tight text-muted-foreground"
-                style={{ left: total * pps + 4 + i * 116 }}
-                title={s.brief.title}
-              >
-                {String(s.index + 1).padStart(2, "0")} · not designed yet
-              </li>
-            ))}
+            {pending.map((s, i) => {
+              const making = generating === s.index;
+              return (
+                <li key={s.id} className="absolute top-0 h-full w-28" style={{ left: total * pps + 4 + i * 116 }}>
+                  <button
+                    type="button"
+                    onClick={() => onSelect(s.index)}
+                    title={making ? `Designing: ${s.brief.title}` : `${s.brief.title} (not designed yet)`}
+                    aria-label={`Slide ${s.index + 1}: ${s.brief.title}, ${making ? "being designed" : "not designed yet"}`}
+                    className={cn(
+                      "flex size-full flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed px-2 text-center text-[10px] leading-tight text-muted-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                      making ? "pm-shimmer border-primary/60 text-foreground" : "border-muted-foreground/40 hover:border-muted-foreground/70",
+                      s.index === selected && "ring-2 ring-foreground",
+                    )}
+                  >
+                    {making ? (
+                      <>
+                        <Loader2 className="size-3.5 animate-spin text-primary" />
+                        <span className="line-clamp-2">{String(s.index + 1).padStart(2, "0")} · designing…</span>
+                      </>
+                    ) : (
+                      <>{String(s.index + 1).padStart(2, "0")} · not designed yet</>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
             {/* add after the last clip (Flow's +): a copy of the last clip to build on */}
             {!locked && clips.length > 0 && (
               <li className="absolute top-1/2 -translate-y-1/2" style={{ left: total * pps + 8 + pending.length * 116 }}>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label="Add a clip"
-                      title="Add a clip"
-                      className="flex size-10 items-center justify-center rounded-full bg-muted text-foreground transition-colors hover:bg-muted-foreground/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                    >
-                      <Plus className="size-5" />
-                    </button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent side="top" align="start">
-                    <DropdownMenuItem onSelect={() => onEdit({ op: "duplicate", index: clips[clips.length - 1].index })}>
-                      <Copy /> Duplicate the last clip
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <AddSlide
+                  onGenerate={(prompt) => onAdd(clips[clips.length - 1].index, prompt)}
+                  onDuplicate={() => onEdit({ op: "duplicate", index: clips[clips.length - 1].index })}
+                />
               </li>
             )}
           </ol>
@@ -697,5 +709,81 @@ export function Timeline({
         </div>
       </div>
     </div>
+  );
+}
+
+/**
+ * The timeline's +: a new slide after the last clip. Describe it and the AI designs it (the usual slide generation),
+ * let the AI suggest the story's next slide, or duplicate the last clip.
+ */
+function AddSlide({ onGenerate, onDuplicate }: { onGenerate: (prompt?: string) => void; onDuplicate: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const go = (prompt?: string) => {
+    setOpen(false);
+    setText("");
+    onGenerate(prompt);
+  };
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <button
+          type="button"
+          aria-label="Add a slide"
+          title="Add a slide"
+          className="flex size-10 items-center justify-center rounded-full bg-muted text-foreground transition-colors hover:bg-muted-foreground/25 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        >
+          <Plus className="size-5" />
+        </button>
+      </PopoverTrigger>
+      <PopoverContent side="top" align="start" className="flex w-80 flex-col gap-2.5 p-3">
+        <form
+          className="flex flex-col gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (text.trim()) go(text.trim());
+          }}
+        >
+          <label htmlFor="pm-add-slide" className="text-sm font-medium">
+            New slide
+          </label>
+          <Textarea
+            id="pm-add-slide"
+            autoFocus
+            value={text}
+            maxLength={2000}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter generates, Shift+Enter is a new line
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                if (text.trim()) go(text.trim());
+              }
+            }}
+            placeholder="Describe it, e.g. “Compare our three pricing plans”"
+            className="max-h-40 min-h-16 resize-none text-sm"
+          />
+          <Button type="submit" size="sm" disabled={!text.trim()}>
+            <Sparkles /> Generate slide
+          </Button>
+        </form>
+        <div className="flex flex-col gap-0.5 border-t pt-2">
+          <Button variant="ghost" size="sm" className="justify-start" onClick={() => go()} title="The AI writes the next slide of the story">
+            <Lightbulb /> Suggest the next slide
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="justify-start"
+            onClick={() => {
+              setOpen(false);
+              onDuplicate();
+            }}
+          >
+            <Copy /> Duplicate the last clip
+          </Button>
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }

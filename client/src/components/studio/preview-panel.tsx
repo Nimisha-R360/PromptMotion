@@ -273,6 +273,8 @@ export function PreviewPanel({
             canRedo={studio.canRedo}
             onUndo={studio.undo}
             onRedo={studio.redo}
+            onAdd={studio.addSlide}
+            generating={busy?.kind === "slide" ? (busy.index ?? null) : null}
           />
         ) : (
           <p className="flex-1 pb-3 text-xs text-muted-foreground">The timeline appears once a slide is designed.</p>

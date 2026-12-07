@@ -16,6 +16,8 @@ export interface MediaRequest {
   /** video only: clip length in seconds (each provider clamps it to what it supports) */
   seconds?: number;
   seed?: number;
+  /** the model the user picked for this media kind (backend/lib/media-models.ts ids, e.g. "veo-3.1") */
+  model?: string;
 }
 
 export interface MediaProgress {

@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { blockedReason } from "@agents/moderation";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
-import { getProject, moveProjectToBin, setOutputMode, setVoiceover, updateProject } from "@/lib/data/projects";
+import { getProject, moveProjectToBin, setMediaModels, setOutputMode, setVoiceover, updateProject } from "@/lib/data/projects";
+import { isMediaModelEnabled } from "@/lib/admin/catalog";
 import { cancelJob } from "@/lib/jobs";
 import { VOICE_IDS } from "@/lib/voice/voices";
 import { warmUp as warmUpVoice } from "@/lib/voice/tts";
@@ -29,6 +30,8 @@ const PatchBody = z.object({
     .optional(),
   /** what each slide is made of: animated slides only, or a generated image / video per slide (chat selector) */
   output: z.enum(OUTPUT_MODES).optional(),
+  /** the image / video model for generated slides (chat's model picker) */
+  mediaModels: z.object({ image: z.string().min(1).max(120), video: z.string().min(1).max(120) }).partial().optional(),
 });
 
 export async function PATCH(req: Request, { params }: Ctx) {
@@ -36,8 +39,16 @@ export async function PATCH(req: Request, { params }: Ctx) {
   if (!(await getProject(id))) return apiError(404, "not_found", "Project not found");
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
-  const { voiceover, output, ...rest } = parsed.data;
+  const { voiceover, output, mediaModels, ...rest } = parsed.data;
   if (output) await setOutputMode(id, output);
+  if (mediaModels) {
+    // only models enabled in the admin console's catalog
+    for (const kind of ["image", "video"] as const) {
+      const m = mediaModels[kind];
+      if (m && !(await isMediaModelEnabled(kind, m))) return apiError(400, "invalid_model", `“${m}” isn't an available ${kind} model.`);
+    }
+    await setMediaModels(id, mediaModels);
+  }
   // the video's title shows in lists and in the exported page
   const blocked = await blockedReason(rest.title, "request");
   if (blocked) return apiError(422, "content_blocked", blocked);

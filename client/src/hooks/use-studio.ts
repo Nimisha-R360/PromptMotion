@@ -5,6 +5,7 @@ import { api, type JobInfo, streamProject } from "@/lib/api";
 import type { OutputMode, Project, SlideTextPatch } from "@backend/lib/types";
 import type { StartOptions } from "@backend/lib/start-options";
 import type { VoiceSettings } from "@backend/lib/voice/voices";
+import { DEFAULT_MEDIA_MODELS, type MediaModels } from "@backend/lib/media-models";
 
 export interface BusyState {
   kind: "outline" | "slide" | "upload" | "create" | "agent" | "voice";
@@ -29,12 +30,17 @@ export const isNewVideoRequest = (t: string) => t.length >= 100 && (NEW_VIDEO_RE
 
 type TimelineOp = Parameters<typeof api.timeline>[1];
 /** a timeline edit as the history keeps it (a removal keeps the token that puts the slide back) */
-type TimelineStep = { op: "move"; index: number; to: number } | { op: "duplicate"; index: number } | { op: "delete"; index: number; token: string };
+type TimelineStep =
+  | { op: "move"; index: number; to: number }
+  | { op: "duplicate"; index: number }
+  | { op: "delete"; index: number; token: string }
+  /** a slide added with the timeline's + (`token` once undone: redo puts it back as it was) */
+  | { op: "add"; index: number; token?: string };
 const HISTORY_MAX = 50;
 /** the slides' identity and order: the timeline history only applies to the slides it left */
 const slidesSig = (p: Project) => p.slides.map((s) => s.id).join(",");
 const describeStep = (s: TimelineStep) =>
-  s.op === "move" ? `move slide ${s.index + 1} to position ${s.to + 1}` : s.op === "duplicate" ? `duplicate slide ${s.index + 1}` : `remove slide ${s.index + 1}`;
+  s.op === "move" ? `move slide ${s.index + 1} to position ${s.to + 1}` : s.op === "duplicate" ? `duplicate slide ${s.index + 1}` : s.op === "add" ? `add slide ${s.index + 1}` : `remove slide ${s.index + 1}`;
 
 export function useStudio() {
   const [projectId, setProjectId] = useSearchParam("p");
@@ -44,6 +50,8 @@ export function useStudio() {
   const [scope, setScope] = useState<"slide" | "all">("slide");
   /** output chosen in the chat before a project exists (applied when the video is created) */
   const [pendingOutput, setPendingOutput] = useState<OutputMode>("slides");
+  /** image / video models chosen before a project exists (applied when the video is created) */
+  const [pendingModels, setPendingModels] = useState<MediaModels>(DEFAULT_MEDIA_MODELS);
   const abortRef = useRef<AbortController | null>(null);
   /** project whose job this tab started (Stop cancels it on the server) */
   const runningRef = useRef<string | null>(null);
@@ -197,6 +205,8 @@ export function useStudio() {
         let p = await api.create(prompt, options);
         // the Slides / Image / Video choice made before the project existed
         if (pendingOutput !== "slides") p = await api.patch(p.id, { output: pendingOutput });
+        // … and the image / video models picked then
+        if (pendingModels.image !== DEFAULT_MEDIA_MODELS.image || pendingModels.video !== DEFAULT_MEDIA_MODELS.video) p = await api.patch(p.id, { mediaModels: pendingModels });
         setProject(p);
         setProjectId(p.id, { push: true });
         setBusy(null);
@@ -207,7 +217,7 @@ export function useStudio() {
         setBusy(null);
       }
     },
-    [setProjectId, runAgent, pendingOutput],
+    [setProjectId, runAgent, pendingOutput, pendingModels],
   );
 
   const upload = useCallback(
@@ -281,6 +291,19 @@ export function useStudio() {
 
   /** What each slide is made of (the chat's Slides / Image / Video selector): saved on the project, or kept until it exists. */
   const output: OutputMode = project?.output ?? pendingOutput;
+  /** the image / video model for generated slides (the chat's model picker): saved on the project, or kept until it exists */
+  const mediaModels: MediaModels = project?.mediaModels ?? pendingModels;
+  const setMediaModel = useCallback(
+    async <K extends keyof MediaModels>(kind: K, model: MediaModels[K]) => {
+      if (!project) return setPendingModels((m) => ({ ...m, [kind]: model }));
+      try {
+        setProject(await api.patch(project.id, { mediaModels: { [kind]: model } }));
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project],
+  );
   const setOutput = useCallback(
     async (mode: OutputMode) => {
       if (!project) return setPendingOutput(mode);
@@ -422,7 +445,7 @@ export function useStudio() {
   const runTimeline = useCallback(async (projectId: string, edit: TimelineOp) => {
     const { restoreToken, ...p } = await api.timeline(projectId, edit);
     setProject(p);
-    const at = edit.op === "move" ? edit.to : edit.op === "duplicate" ? edit.index + 1 : edit.op === "restore" ? edit.index : Math.min(edit.index, p.slides.length - 1);
+    const at = edit.op === "move" ? edit.to : edit.op === "duplicate" ? edit.index + 1 : edit.op === "restore" ? edit.index : edit.op === "add" ? edit.after + 1 : Math.min(edit.index, p.slides.length - 1);
     setPreviewIndex(Math.max(0, Math.min(at, p.slides.length - 1)));
     return { p, restoreToken };
   }, []);
@@ -438,10 +461,13 @@ export function useStudio() {
         let edit: TimelineOp;
         if (step.op === "move") edit = dir === "undo" ? { op: "move", index: step.to, to: step.index } : { op: "move", index: step.index, to: step.to };
         else if (step.op === "duplicate") edit = dir === "undo" ? { op: "delete", index: step.index + 1 } : { op: "duplicate", index: step.index };
-        else edit = dir === "undo" ? { op: "restore", index: step.index, token: step.token } : { op: "delete", index: step.index };
+        else if (step.op === "add") {
+          if (dir === "redo" && !step.token) return;
+          edit = dir === "undo" ? { op: "delete", index: step.index } : { op: "restore", index: step.index, token: step.token! };
+        } else edit = dir === "undo" ? { op: "restore", index: step.index, token: step.token } : { op: "delete", index: step.index };
         const { p, restoreToken } = await runTimeline(project.id, edit);
         // redoing a removal keeps the new copy on the server for the next undo
-        const moved: TimelineStep = step.op === "delete" && restoreToken ? { ...step, token: restoreToken } : step;
+        const moved: TimelineStep = (step.op === "delete" || step.op === "add") && restoreToken ? { ...step, token: restoreToken } : step;
         const other = dir === "undo" ? "redo" : "undo";
         setTimelineHistory({ projectId: p.id, sig: slidesSig(p), [dir]: h[dir].slice(0, -1), [other]: [...h[other], moved] } as typeof h);
         toast.success(`${dir === "undo" ? "Undid" : "Redid"}: ${describeStep(step)}`);
@@ -476,6 +502,27 @@ export function useStudio() {
       }
     },
     [project, liveHistory, runTimeline],
+  );
+
+  /**
+   * Timeline +: add a slide after `after` and design it with the usual slide generation (status, Stop, review card in the
+   * chat). From the user's description, or without one the next slide of the story. Undo removes it.
+   */
+  const addSlide = useCallback(
+    async (after: number, prompt?: string) => {
+      if (!project) return;
+      let p: Project;
+      try {
+        p = (await runTimeline(project.id, { op: "add", after, ...(prompt ? { prompt } : {}) })).p;
+      } catch (e) {
+        toast.error((e as Error).message);
+        return;
+      }
+      const index = after + 1;
+      setTimelineHistory({ projectId: p.id, sig: slidesSig(p), undo: [...(liveHistory?.undo ?? []), { op: "add" as const, index }].slice(-HISTORY_MAX), redo: [] });
+      await generate(p, index);
+    },
+    [project, liveHistory, runTimeline, generate],
   );
 
   const setTheme = useCallback(
@@ -618,6 +665,8 @@ export function useStudio() {
     generateMedia,
     output,
     setOutput,
+    mediaModels,
+    setMediaModel,
     send,
     applyComponent,
     applyCard,
@@ -631,6 +680,7 @@ export function useStudio() {
     editSlideText,
     setSlideDuration,
     editTimeline,
+    addSlide,
     canUndo: !!liveHistory?.undo.length,
     canRedo: !!liveHistory?.redo.length,
     undo: () => travel("undo"),

@@ -1,5 +1,7 @@
 import "server-only";
+import { DEFAULT_MEDIA_MODELS } from "@backend/lib/media-models";
 import { GenerationError, type MediaKind, type MediaRequest, type MediaResult, type ProgressFn } from "@agents/generators/common";
+import { kieGenerate, kieKey } from "@agents/generators/kie";
 
 export { GenerationError, type MediaKind, type MediaRequest, type MediaResult, type MediaProgress, type AspectRatio } from "@agents/generators/common";
 
@@ -7,23 +9,20 @@ export { GenerationError, type MediaKind, type MediaRequest, type MediaResult, t
  * Generation services (architecture diagram ⑦): one entry point for the image and video agents. The Director and its
  * helpers (Qwen / cloud LLM) decide and write; these only turn a written shot prompt into media.
  *
- *   video: no generator is set up
- *   image: no generator is set up
+ *   image + video: Kie.ai (agents/generators/kie.ts), with the model the project picked (or the default)
  */
 
-const NO_IMAGE = "Image generation isn't available: no image generator is set up.";
-const NO_VIDEO = "Video generation isn't available: no video generator is set up.";
+const NO_KEY = (kind: MediaKind) => `${kind === "image" ? "Image" : "Video"} generation needs a Kie.ai API key: set KIE_API_KEY or add it in the admin console.`;
 
 /** Which service each media type uses and whether it can run right now (for the UI and the Director's state). */
 export async function mediaStatus(): Promise<Record<MediaKind, { provider: string; ready: boolean; hint?: string }>> {
-  const video = { provider: "none", ready: false, hint: "no video generator is set up" };
-  const image = { provider: "none", ready: false, hint: "no image generator is set up" };
-  return { image, video };
+  const ready = !!(await kieKey());
+  const status = (kind: MediaKind) => (ready ? { provider: "kie", ready: true } : { provider: "kie", ready: false, hint: NO_KEY(kind) });
+  return { image: status("image"), video: status("video") };
 }
 
 /** Generate one image or video clip from a written shot prompt with the configured provider. */
 export async function generateMedia(kind: MediaKind, req: MediaRequest, onProgress?: ProgressFn): Promise<MediaResult> {
-  void onProgress;
   if (!req.prompt.trim()) throw new GenerationError("There is no shot description to generate from.");
-  throw new GenerationError(kind === "image" ? NO_IMAGE : NO_VIDEO);
+  return kieGenerate(kind, req.model || DEFAULT_MEDIA_MODELS[kind], req, onProgress);
 }

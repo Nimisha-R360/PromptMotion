@@ -1,10 +1,11 @@
 import type { BinItem, OutputMode, Project, ProjectSummary, SlideTextPatch } from "@backend/lib/types";
+import type { MediaModels } from "@backend/lib/media-models";
 import type { StartOptions } from "@backend/lib/start-options";
 import type { VoiceSettings } from "@backend/lib/voice/voices";
 import type { ComponentMeta, FrameworkInfo, Primitive } from "@backend/runtime/registry";
 import type { Theme } from "@backend/runtime/themes";
 import type { UsageSummary } from "@backend/lib/usage-types";
-import { claimProject, ownedProjectIds, projectIdsOfAnyAccount } from "@/lib/auth";
+import { authToken, claimProject, ownedProjectIds, projectIdsOfAnyAccount } from "@/lib/auth";
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string) {
@@ -17,10 +18,16 @@ const OFFLINE_MESSAGE = "Can't reach the Prompt Motion server. Make sure the bac
 const offline = () => new ApiError(0, "offline", OFFLINE_MESSAGE);
 const isAbort = (e: unknown) => (e as Error)?.name === "AbortError";
 
-/** fetch that turns a refused / dropped connection into a readable ApiError (aborts pass through untouched). */
+/**
+ * fetch that turns a refused / dropped connection into a readable ApiError (aborts pass through untouched). Carries the
+ * signed-in user's session, so the server knows whose projects and usage it is.
+ */
 async function request(input: string, init?: RequestInit): Promise<Response> {
+  const token = authToken();
+  const headers = new Headers(init?.headers);
+  if (token && !headers.has("authorization")) headers.set("authorization", `Bearer ${token}`);
   try {
-    return await fetch(input, init);
+    return await fetch(input, { ...init, headers });
   } catch (e) {
     if (isAbort(e)) throw e;
     throw offline();
@@ -70,8 +77,11 @@ export interface LlmStatus {
 }
 
 export type LlmProvider = "local" | "anthropic" | "openai" | "groq";
+/** how hard the cloud model thinks (the chat box's Effort); null = not chosen */
+export type LlmEffort = "low" | "medium" | "high";
 export interface LlmSettings {
   provider: LlmProvider;
+  effort: LlmEffort | null;
   anthropicModel: string;
   openaiModel: string;
   groqModel: string;
@@ -79,7 +89,7 @@ export interface LlmSettings {
   hasOpenaiKey: boolean;
   hasGroqKey: boolean;
 }
-export type LlmSettingsPatch = Partial<{ provider: LlmProvider; anthropicApiKey: string; anthropicModel: string; openaiApiKey: string; openaiModel: string; groqApiKey: string; groqModel: string }>;
+export type LlmSettingsPatch = Partial<{ provider: LlmProvider; effort: LlmEffort; anthropicApiKey: string; anthropicModel: string; openaiApiKey: string; openaiModel: string; groqApiKey: string; groqModel: string }>;
 
 export type StockProvider = "pixabay" | "pexels";
 /** Stock background videos from Pixabay / Pexels (keys never come back to the browser). */
@@ -167,7 +177,7 @@ export const api = {
     files.forEach((f) => fd.append("files", f));
     return request(`/api/projects/${id}/media`, { method: "POST", body: fd }).then(json<{ refs: string[]; project: Project }>);
   },
-  patch: (id: string, body: { title?: string; theme?: string; mood?: string; voiceover?: Partial<VoiceSettings>; output?: OutputMode }) =>
+  patch: (id: string, body: { title?: string; theme?: string; mood?: string; voiceover?: Partial<VoiceSettings>; output?: OutputMode; mediaModels?: Partial<MediaModels> }) =>
     request(`/api/projects/${id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
   /** delete a video: it moves to the Bin (restorable for 30 days) */
   remove: (id: string) => request(`/api/projects/${id}`, { method: "DELETE" }).then(json<void>),
@@ -200,8 +210,11 @@ export const api = {
   removeBackdrop: (id: string, index: number) => request(`/api/projects/${id}/slides/${index}/backdrop`, { method: "DELETE" }).then(json<Project>),
   patchSlide: (id: string, index: number, body: { text?: SlideTextPatch; animations?: Record<string, string>; layout?: string; duration?: number; style?: string; card?: string | null }) =>
     request(`/api/projects/${id}/slides/${index}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
-  /** timeline edits: reorder a slide (`to`: new 0-based position), duplicate it, remove it (answers a `restoreToken`), or put a removed slide back */
-  timeline: (id: string, body: { op: "move"; index: number; to: number } | { op: "duplicate" | "delete"; index: number } | { op: "restore"; index: number; token: string }) =>
+  /** timeline edits: reorder a slide (`to`: new 0-based position), duplicate it, remove it (answers a `restoreToken`), put a removed slide back, or add a new (not yet designed) slide after `after` */
+  timeline: (
+    id: string,
+    body: { op: "move"; index: number; to: number } | { op: "duplicate" | "delete"; index: number } | { op: "restore"; index: number; token: string } | { op: "add"; after: number; prompt?: string },
+  ) =>
     post(`/api/projects/${id}/timeline`, body).then(json<Project & { restoreToken?: string }>),
   /** which service makes images / video clips and whether it can run now (the chat's output selector) */
   generators: () => request("/api/generators", { cache: "no-store" }).then(json<GeneratorStatus>),

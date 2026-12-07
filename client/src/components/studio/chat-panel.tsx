@@ -1,10 +1,12 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { Check, Download, Film, Loader2, Square, MessageSquare, PanelRightClose, Paperclip, Plus, RefreshCw, SendHorizontal, TriangleAlert, CircleCheck, ListChecks, Sparkles, MessageCircleQuestion, X, Clapperboard, Presentation, Image as ImageIcon, type LucideIcon } from "lucide-react";
+import { ArrowUp, Check, ChevronDownIcon, Download, Film, Loader2, Square, MessageSquare, PanelRightClose, Plus, RefreshCw, TriangleAlert, CircleCheck, ListChecks, Sparkles, MessageCircleQuestion, X, Clapperboard, Presentation, Image as ImageIcon, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Textarea } from "@/components/ui/textarea";
+import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useMediaModels } from "@/hooks/use-media-models";
 import { cn } from "@/lib/utils";
 import { api, isMediaFile, mediaUrl, type GeneratorStatus, type LlmProvider } from "@/lib/api";
 import type { Studio } from "@/hooks/use-studio";
@@ -13,6 +15,8 @@ import { hasStartOptions, parseStartOptions, startOptionsLabel } from "@backend/
 import type { Framework } from "@backend/runtime/types";
 import { FrameworkDot } from "./library-panel";
 import { PHASE_LABEL } from "./model-status";
+import { AgentEffortSelector } from "./agent-model-selector";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { fmtTokens, fmtUsd, promptUsageOf } from "@/lib/usage-format";
 
 const QUICK_FEEDBACK = ["More energetic", "Calmer and more elegant", "Try a different layout", "Change the transition", "Bolder background", "Use a chart for the numbers"];
@@ -83,6 +87,7 @@ function OutputSelector({ studio }: { studio: Studio }) {
           </button>
         );
       })}
+      {studio.output !== "slides" && <ModelPicker studio={studio} kind={studio.output} />}
       {active && (
         <span className={cn("ml-auto truncate text-[10px]", active.ready ? "text-muted-foreground" : "text-amber-500")}>
           {active.provider}
@@ -90,6 +95,66 @@ function OutputSelector({ studio }: { studio: Studio }) {
         </span>
       )}
     </div>
+  );
+}
+
+/**
+ * Agent chat box: the image and video models (saved on the project), one list each. The button shows the model for
+ * the chosen output (Video → the video model, otherwise the image model).
+ */
+function MediaModelSelector({ studio }: { studio: Studio }) {
+  const lists = useMediaModels();
+  const shown: "image" | "video" = studio.output === "video" ? "video" : "image";
+  const current = lists[shown].find((m) => m.id === studio.mediaModels[shown]);
+  const groups = [
+    { kind: "image" as const, label: "Image models", models: lists.image },
+    { kind: "video" as const, label: "Video models", models: lists.video },
+  ];
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <InputGroupButton size="sm" variant="outline" aria-label={`${shown === "image" ? "Image" : "Video"} model: ${current?.name ?? "none"}`} className="ml-auto max-w-[60%]" disabled={!!studio.busy}>
+          <span className="truncate">{current?.name ?? "Model"}</span>
+          <ChevronDownIcon />
+        </InputGroupButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="max-h-(--radix-dropdown-menu-content-available-height) w-56">
+        {groups.map((g, i) => (
+          <Fragment key={g.kind}>
+            {i > 0 && <DropdownMenuSeparator />}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{g.label}</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={studio.mediaModels[g.kind]} onValueChange={(v) => void studio.setMediaModel(g.kind, v)}>
+                {g.models.map((m) => (
+                  <DropdownMenuRadioItem key={m.id} value={m.id}>
+                    {m.name}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
+          </Fragment>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+/** The model that makes each slide's image / video clip (saved on the project). */
+function ModelPicker({ studio, kind }: { studio: Studio; kind: "image" | "video" }) {
+  const models = useMediaModels()[kind];
+  return (
+    <Select value={studio.mediaModels[kind]} onValueChange={(v) => void studio.setMediaModel(kind, v)} disabled={!!studio.busy}>
+      <SelectTrigger size="sm" className="h-6 gap-1 rounded-full px-2.5 text-[11px]" aria-label={`${kind === "image" ? "Image" : "Video"} model`} title={`The model that makes each slide's ${kind === "image" ? "image" : "video clip"}`}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent position="popper" side="top" align="start">
+        {models.map((m) => (
+          <SelectItem key={m.id} value={m.id} className="text-xs">
+            {m.name}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -275,15 +340,12 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
       <OutputSelector studio={studio} />
 
       <form
-        className="flex min-w-0 items-end gap-2 p-3"
+        className="min-w-0 p-3"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
         }}
       >
-        <Button type="button" variant="ghost" size="icon" className="shrink-0" aria-label="Upload slides, images or video clips" title="Upload slides (.pptx .pdf .md) or attach images / video clips" disabled={!!busy} onClick={() => fileRef.current?.click()}>
-          <Paperclip />
-        </Button>
         <input
           ref={fileRef}
           type="file"
@@ -304,37 +366,54 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
             setText("");
           }}
         />
-        <Textarea
-          ref={inputRef}
-          id="pm-chat-input"
-          aria-label="Message"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              submit();
-            }
-          }}
-          placeholder={attached.length ? (project ? `What should slide ${studio.previewIndex + 1} say or show with ${attached.length > 1 ? "these" : "this"}? (or name a slide)` : "Describe the video to make with these files…") : placeholder}
-          rows={1}
-          className="max-h-40 min-h-10 min-w-0 resize-none text-sm wrap-anywhere"
-        />
-        {busy ? (
-          // while the agent works the send button becomes a stop button (Esc does the same)
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button type="button" size="icon" aria-label="Stop the agent" onClick={studio.cancel} className="shrink-0 rounded-full">
-                <Square className="size-3.5 fill-current" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent side="top">Stop (Esc)</TooltipContent>
-          </Tooltip>
-        ) : (
-          <Button type="submit" size="icon" aria-label="Send" className="shrink-0" disabled={!text.trim() && !attached.length}>
-            <SendHorizontal />
-          </Button>
-        )}
+        <InputGroup>
+          <InputGroupTextarea
+            ref={inputRef}
+            id="pm-chat-input"
+            aria-label="Message"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                submit();
+              }
+            }}
+            placeholder={attached.length ? (project ? `What should slide ${studio.previewIndex + 1} say or show with ${attached.length > 1 ? "these" : "this"}? (or name a slide)` : "Describe the video to make with these files…") : placeholder}
+            rows={1}
+            className="max-h-40 min-h-10 min-w-0 p-3 text-sm wrap-anywhere"
+          />
+          <InputGroupAddon align="block-end" className="gap-1.5">
+            <InputGroupButton
+              size="icon-sm"
+              variant="outline"
+              className="shrink-0 rounded-full"
+              aria-label="Upload slides, images or video clips"
+              title="Upload slides (.pptx .pdf .md) or attach images / video clips"
+              disabled={!!busy}
+              onClick={() => fileRef.current?.click()}
+            >
+              <Plus />
+            </InputGroupButton>
+            <MediaModelSelector studio={studio} />
+            <AgentEffortSelector provider={llmProvider} disabled={!!busy} />
+            {busy ? (
+              // while the agent works the send button becomes a stop button (Esc does the same)
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <InputGroupButton size="icon-sm" variant="default" aria-label="Stop the agent" onClick={studio.cancel} className="shrink-0 rounded-full">
+                    <Square className="size-3.5 fill-current" />
+                  </InputGroupButton>
+                </TooltipTrigger>
+                <TooltipContent side="top">Stop (Esc)</TooltipContent>
+              </Tooltip>
+            ) : (
+              <InputGroupButton type="submit" size="icon-sm" variant="default" aria-label="Send" className="shrink-0 rounded-full" disabled={!text.trim() && !attached.length}>
+                <ArrowUp />
+              </InputGroupButton>
+            )}
+          </InputGroupAddon>
+        </InputGroup>
       </form>
     </div>
   );

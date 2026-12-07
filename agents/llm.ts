@@ -3,6 +3,8 @@ import { CancelledError, currentSignal, throwIfCancelled } from "@agents/cancel"
 import { activeCloud, AUX_MODELS, cloudChat, describeProviderError, isProviderUnavailable, PROVIDER_NAME, recordCloudResult, verifyCloud, type LlmProvider } from "@agents/llm-providers";
 import { recordUsage } from "@agents/usage";
 import type { UsagePurpose } from "@backend/lib/usage-types";
+import { findLlm } from "@backend/lib/admin/catalog";
+import { checkLimits, TokenLimitReached } from "@backend/lib/admin/limits";
 
 /**
  * Client for the local llama.cpp model (OpenAI-compatible API: llama-cpp-python server or native llama-server).
@@ -139,6 +141,18 @@ export interface ChatJsonOptions {
  * connection when prompt evaluation of the (large) designer prompt takes longer than ~60s on CPU.
  * Progress to the browser is reported by the route via heartbeats instead.
  */
+/** The admin console's rules for one call: the model must not be turned off, and no token limit may be reached. */
+async function adminGate(provider: string, model: string) {
+  const entry = provider === "local" ? null : await findLlm(provider, model).catch(() => null);
+  if (entry && !entry.enabled) throw new LlmUnavailableError(`${entry.name} is turned off in the admin console.`);
+  try {
+    await checkLimits(provider, model);
+  } catch (e) {
+    if (e instanceof TokenLimitReached) throw new LlmUnavailableError(e.message);
+    console.warn("[limits] could not check the token limits:", (e as Error).message);
+  }
+}
+
 export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
   // a job's Stop button (agents/cancel.ts) cancels every model call made inside it
   throwIfCancelled();
@@ -146,6 +160,8 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
   if (job) opts = { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, job]) : job };
   const active = await activeCloud();
   const cloud = active && opts.aux ? { ...active, model: AUX_MODELS[active.provider] } : active;
+  // admin console: a model turned off, or a token limit reached, stops the call (the agents fall back without the model)
+  await adminGate(cloud ? cloud.provider : "local", cloud ? cloud.model : LLM_MODEL.split(/[\\/]/).pop() || "local");
   if (cloud) return cloudChatJson<T>(cloud, opts);
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS);
   let res: Response;

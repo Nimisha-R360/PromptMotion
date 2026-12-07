@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import type { ProjectSummary } from "@backend/lib/types";
 
 /**
- * The Videos page (left rail → Videos, #/videos): the user's videos in a grid, each one playing while it is hovered
+ * The Videos page (left rail → Videos, /videos): the user's videos in a grid, each one playing while it is hovered
  * or focused. Click opens the video in the studio.
  */
 export function VideosPage({ onOpenProject, onNewVideo }: { onOpenProject: (id: string) => void; onNewVideo: () => void }) {

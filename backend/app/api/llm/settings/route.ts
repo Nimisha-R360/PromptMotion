@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
-import { getLlmSettings, LLM_PROVIDERS, publicLlmSettings, resolveCloud, saveLlmSettings, validateCloud, type LlmProvider } from "@agents/llm-providers";
+import { EFFORTS, getLlmSettings, LLM_PROVIDERS, publicLlmSettings, resolveCloud, saveLlmSettings, validateCloud, type LlmProvider } from "@agents/llm-providers";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,6 +13,8 @@ export async function GET() {
 
 const PatchBody = z.object({
   provider: z.enum(LLM_PROVIDERS as [LlmProvider, ...LlmProvider[]]).optional(),
+  /** how hard the cloud model thinks (the chat box's Effort) */
+  effort: z.enum(EFFORTS).optional(),
   /** "" removes the stored key */
   anthropicApiKey: z.string().max(400).optional(),
   anthropicModel: z.string().max(120).optional(),
@@ -38,7 +40,8 @@ export async function PATCH(req: Request) {
 
   // validate the key + model with a real request before saving: a bad key, a model the key can't use or an
   // account without credits is refused with the reason, and nothing is stored
-  if (provider !== "local") {
+  // changing only the effort keeps the key and model as they are: nothing to verify
+  if (provider !== "local" && Object.keys(d).some((k) => k !== "effort")) {
     const patch = {
       anthropic: { apiKey: d.anthropicApiKey, model: d.anthropicModel },
       openai: { apiKey: d.openaiApiKey, model: d.openaiModel },

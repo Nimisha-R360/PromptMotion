@@ -3,6 +3,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { nanoid } from "nanoid";
 import { exec, one, query } from "@backend/lib/db";
 import type { PromptUsage, UsagePurpose, UsageSummary } from "@backend/lib/usage-types";
+import { findLlm } from "@backend/lib/admin/catalog";
 
 /**
  * Model usage tracking: every model call (cloud and local) is recorded in `llm_usage` with the tokens the provider
@@ -46,8 +47,9 @@ function priceOf(provider: string, model: string): { price: Price; priced: boole
   return { price: FALLBACK, priced: false };
 }
 
-export function costOf(provider: string, model: string, u: CallUsage): { cost: number; priced: boolean } {
-  const { price, priced } = priceOf(provider, model);
+export function costOf(provider: string, model: string, u: CallUsage, catalogPrice?: Price | null): { cost: number; priced: boolean } {
+  // the admin console's price for the model wins over the built-in list
+  const { price, priced } = catalogPrice ? { price: catalogPrice, priced: true } : priceOf(provider, model);
   const cached = Math.min(u.cached, u.input);
   const cost = ((u.input - cached) * price.input + cached * price.cached + u.output * price.output) / 1_000_000;
   return { cost, priced };
@@ -66,6 +68,9 @@ declare global {
 }
 // one store per process, also across dev-server reloads of this module
 const context = (globalThis.__pmUsageContext ??= new AsyncLocalStorage<UsageContext>());
+
+/** The project (and prompt) the current model call belongs to, if any. */
+export const usageContext = (): UsageContext | undefined => context.getStore();
 
 /** Run `fn` with its model calls counted for this project (background work, e.g. memory). */
 export function withUsage<T>(ctx: UsageContext, fn: () => Promise<T>): Promise<T> {
@@ -89,11 +94,14 @@ export async function trackPrompt<T>(projectId: string, fn: () => Promise<T>): P
 /** Save one call. Never throws: counting must not break the request it counts. */
 export async function recordUsage(call: { provider: string; model: string; purpose: UsagePurpose }, u: CallUsage): Promise<void> {
   const ctx = context.getStore();
-  const { cost, priced } = costOf(call.provider, call.model, u);
+  const entry = call.provider === "local" ? null : await findLlm(call.provider, call.model).catch(() => null);
+  const catalogPrice =
+    entry && entry.inputPrice != null && entry.outputPrice != null ? { input: entry.inputPrice, cached: entry.cachedPrice ?? entry.inputPrice, output: entry.outputPrice } : null;
+  const { cost, priced } = costOf(call.provider, call.model, u, catalogPrice);
   try {
     await exec(
-      `INSERT INTO llm_usage (project_id, turn_id, purpose, provider, model, input_tokens, cached_tokens, output_tokens, cost_usd, priced)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+      `INSERT INTO llm_usage (project_id, turn_id, purpose, provider, model, input_tokens, cached_tokens, output_tokens, cost_usd, priced, user_id)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, (SELECT user_id FROM projects WHERE id = $1))`,
       [ctx?.projectId ?? null, ctx?.turnId ?? null, call.purpose, call.provider, call.model, u.input, Math.min(u.cached, u.input), u.output, cost, priced],
     );
   } catch (e) {

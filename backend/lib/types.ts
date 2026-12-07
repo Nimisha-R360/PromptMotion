@@ -1,6 +1,7 @@
 import type { Item, Layout, SlideSpec, Stat } from "../runtime/types";
 import type { StartOptions } from "./start-options";
 import type { VoiceSettings } from "./voice/voices";
+import type { MediaModels } from "./media-models";
 
 export type ProjectMode = "prompt" | "upload";
 export type ProjectStage = "outline" | "outline_review" | "designing" | "complete";
@@ -109,6 +110,8 @@ export interface Project {
   options: StartOptions;
   /** what each slide is made of: slides only, or a generated image / video per slide (chosen in the chat) */
   output: OutputMode;
+  /** the image / video model used when slides get a generated image or clip (chosen in the chat) */
+  mediaModels: MediaModels;
   /** voiceover settings */
   voiceover: VoiceSettings;
   createdAt: string;

@@ -17,6 +17,7 @@ import {
   Search,
   Smartphone,
   Sparkles,
+  ShieldCheck,
   Sun,
   Trash2,
   type LucideIcon,
@@ -42,6 +43,8 @@ export interface HomeRailActions {
   onOpenVideos: () => void;
   /** open the Bin page (deleted videos, kept 30 days) */
   onOpenBin: () => void;
+  /** go to /templates (home with the templates panel open) */
+  onOpenTemplates: () => void;
 }
 
 type HomePanel = "library" | "templates";
@@ -72,29 +75,37 @@ export function HomeRail({
   onSignOut,
 }: {
   /** the page the rail sits beside: Home, Videos, Library, or the Studio's start screen */
-  page: "home" | "videos" | "library" | "studio" | "bin";
+  page: "home" | "videos" | "library" | "templates" | "studio" | "bin";
   session: Session;
   actions: HomeRailActions;
   onHome: () => void;
   onStudio: () => void;
   onSignOut: () => void;
 }) {
-  const [panel, setPanel] = useState<HomePanel | null>(null);
-  // a new page starts with the panels closed
+  // /templates is the templates panel open (over home); any other page starts with the panels closed
+  const [panel, setPanelState] = useState<HomePanel | null>(page === "templates" ? "templates" : null);
   const [lastPage, setLastPage] = useState(page);
   if (page !== lastPage) {
     setLastPage(page);
-    setPanel(null);
+    setPanelState(page === "templates" ? "templates" : null);
   }
+  /** open / close a panel: the templates panel has its own route (/templates), so it opens and closes by navigating */
+  const setPanel = (next: HomePanel | null) => {
+    if (next === "templates" && page !== "templates") actions.onOpenTemplates();
+    else if (next !== "templates" && page === "templates") {
+      onHome();
+      if (next) setPanelState(next);
+    } else setPanelState(next);
+  };
   const { resolvedTheme, setTheme } = useTheme();
   const dark = resolvedTheme === "dark";
 
   useEffect(() => {
     if (!panel) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPanel(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (page === "templates" ? onHome() : setPanelState(null));
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [panel]);
+  }, [panel, page, onHome]);
 
   const view: Record<HomePanel, { title: string; subtitle?: string; body: React.ReactNode }> = {
     library: { title: "Library", subtitle: "components", body: <LibraryPanel onSearch={actions.onSearchLibrary} /> },
@@ -110,7 +121,7 @@ export function HomeRail({
         <button
           type="button"
           aria-current={page === "home" && !panel ? "page" : undefined}
-          onClick={() => (page === "home" ? setPanel(null) : onHome())}
+          onClick={() => (page === "home" ? setPanelState(null) : onHome())}
           className={cn(RAIL_BUTTON, page === "home" && !panel && "bg-accent font-medium text-foreground")}
         >
           <House className={cn("size-5", page === "home" && !panel && "text-primary")} />
@@ -177,6 +188,11 @@ export function HomeRail({
                 <span className="truncate text-xs font-normal text-muted-foreground">{session.email}</span>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
+              <DropdownMenuItem asChild>
+                <a href="/admin">
+                  <ShieldCheck /> Admin console
+                </a>
+              </DropdownMenuItem>
               <DropdownMenuItem onSelect={onSignOut}>
                 <LogOut /> Sign out
               </DropdownMenuItem>

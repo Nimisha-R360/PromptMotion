@@ -1,4 +1,4 @@
-import { Fragment, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { ChevronDownIcon, KeyRound, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { InputGroupButton } from "@/components/ui/input-group";
-import { api, type LlmProvider, type LlmSettings, type LlmSettingsPatch } from "@/lib/api";
+import { api, type LlmEffort, type LlmProvider, type LlmSettings, type LlmSettingsPatch } from "@/lib/api";
 import { ModelSettingsDialog } from "./model-settings";
 
 /** Providers the agents can run on. Cloud models are validated server-side on save. */
@@ -145,5 +145,77 @@ export function AgentModelSelector({
       </DropdownMenu>
       <ModelSettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} onSaved={onChanged} />
     </>
+  );
+}
+
+const EFFORTS: { id: LlmEffort; name: string; hint: string }[] = [
+  { id: "low", name: "Low", hint: "Fastest answers" },
+  { id: "medium", name: "Medium", hint: "More thought, a little slower" },
+  { id: "high", name: "High", hint: "Most thorough, slowest" },
+];
+
+/**
+ * Agent chat box: how hard the cloud model thinks before answering (Claude's effort, OpenAI / Groq reasoning effort).
+ * The local model has no such setting. Not chosen yet: Claude answers with low effort, the others with their default.
+ */
+export function AgentEffortSelector({ provider, disabled }: { provider: LlmProvider; disabled?: boolean }) {
+  const [effort, setEffort] = useState<LlmEffort | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api
+      .llmSettings()
+      .then((s) => setEffort(s.effort))
+      .catch(() => {});
+  }, [provider]);
+  const local = provider === "local";
+  const current = effort ?? (provider === "anthropic" ? "low" : null);
+  const currentName = EFFORTS.find((e) => e.id === current)?.name ?? "Auto";
+
+  const choose = async (v: string) => {
+    const next = v as LlmEffort;
+    if (next === effort) return;
+    setSaving(true);
+    try {
+      const s = await api.saveLlmSettings({ effort: next });
+      setEffort(s.effort);
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <InputGroupButton
+          size="sm"
+          variant="outline"
+          aria-label={`Effort: ${local ? "not available on the local model" : currentName}`}
+          title={local ? "The local model has no effort setting" : "How hard the model thinks before answering"}
+          disabled={disabled || saving || local}
+        >
+          {saving && <Loader2 className="animate-spin" />}
+          <span className="text-muted-foreground">Effort</span>
+          {local ? "—" : currentName}
+          <ChevronDownIcon />
+        </InputGroupButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-48">
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Effort</DropdownMenuLabel>
+          <DropdownMenuRadioGroup value={current ?? ""} onValueChange={(v) => void choose(v)}>
+            {EFFORTS.map((e) => (
+              <DropdownMenuRadioItem key={e.id} value={e.id}>
+                <span className="flex flex-col">
+                  {e.name}
+                  <span className="text-[11px] text-muted-foreground">{e.hint}</span>
+                </span>
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

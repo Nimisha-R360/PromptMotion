@@ -20,8 +20,14 @@ export const DEFAULT_MODELS: Record<Exclude<LlmProvider, "local">, string> = {
   groq: process.env.GROQ_MODEL ?? "openai/gpt-oss-120b",
 };
 
+/** How hard the cloud model thinks before answering (the chat box's Effort): Claude's effort, OpenAI / Groq reasoning effort. */
+export const EFFORTS = ["low", "medium", "high"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
 export interface LlmSettings {
   provider: LlmProvider;
+  /** null: not chosen (Claude answers with low effort, other providers use their own default) */
+  effort: Effort | null;
   anthropicApiKey: string | null;
   anthropicModel: string;
   openaiApiKey: string | null;
@@ -33,6 +39,7 @@ export interface LlmSettings {
 /** What the browser may see: never the keys themselves. */
 export interface PublicLlmSettings {
   provider: LlmProvider;
+  effort: Effort | null;
   anthropicModel: string;
   openaiModel: string;
   groqModel: string;
@@ -41,7 +48,7 @@ export interface PublicLlmSettings {
   hasGroqKey: boolean;
 }
 
-const KEYS = ["provider", "anthropicApiKey", "anthropicModel", "openaiApiKey", "openaiModel", "groqApiKey", "groqModel"] as const;
+const KEYS = ["provider", "effort", "anthropicApiKey", "anthropicModel", "openaiApiKey", "openaiModel", "groqApiKey", "groqModel"] as const;
 type SettingKey = (typeof KEYS)[number];
 
 /**
@@ -72,6 +79,7 @@ export async function getLlmSettings(): Promise<LlmSettings> {
   const provider = (s.provider ?? envProvider) as LlmProvider | undefined;
   return {
     provider: provider && LLM_PROVIDERS.includes(provider) ? provider : "local",
+    effort: EFFORTS.includes(s.effort as Effort) ? (s.effort as Effort) : null,
     anthropicApiKey: s.anthropicApiKey || process.env.ANTHROPIC_API_KEY || null,
     anthropicModel: s.anthropicModel || DEFAULT_MODELS.anthropic,
     openaiApiKey: s.openaiApiKey || process.env.OPENAI_API_KEY || null,
@@ -84,6 +92,7 @@ export async function getLlmSettings(): Promise<LlmSettings> {
 export function publicLlmSettings(s: LlmSettings): PublicLlmSettings {
   return {
     provider: s.provider,
+    effort: s.effort,
     anthropicModel: s.anthropicModel,
     openaiModel: s.openaiModel,
     groqModel: s.groqModel,
@@ -114,11 +123,11 @@ export async function saveLlmSettings(patch: Partial<Record<SettingKey, string |
 }
 
 /** The active cloud provider (with its key + model), or null when the local model is selected. */
-export async function activeCloud(settings?: LlmSettings): Promise<{ provider: CloudProvider; apiKey: string | null; model: string } | null> {
+export async function activeCloud(settings?: LlmSettings): Promise<{ provider: CloudProvider; apiKey: string | null; model: string; effort: Effort | null } | null> {
   const s = settings ?? (await getLlmSettings());
-  if (s.provider === "anthropic") return { provider: "anthropic", apiKey: s.anthropicApiKey, model: s.anthropicModel };
-  if (s.provider === "openai") return { provider: "openai", apiKey: s.openaiApiKey, model: s.openaiModel };
-  if (s.provider === "groq") return { provider: "groq", apiKey: s.groqApiKey, model: s.groqModel };
+  if (s.provider === "anthropic") return { provider: "anthropic", apiKey: s.anthropicApiKey, model: s.anthropicModel, effort: s.effort };
+  if (s.provider === "openai") return { provider: "openai", apiKey: s.openaiApiKey, model: s.openaiModel, effort: s.effort };
+  if (s.provider === "groq") return { provider: "groq", apiKey: s.groqApiKey, model: s.groqModel, effort: s.effort };
   return null;
 }
 
@@ -186,9 +195,12 @@ export interface CloudChatOptions {
 /** Models that accept the server-side refusal fallback (`fallbacks: "default"`). */
 const FALLBACK_MODELS = /^claude-(fable-5-[12]|opus-5|opus-5-5|sonnet-5-5)$/;
 
+/** OpenAI / Groq models that take a reasoning effort (others reject the parameter). */
+const REASONING_MODELS = /^(gpt-5|o\d|openai\/gpt-oss)/;
+
 /** One schema-constrained completion on the active cloud provider. Returns the raw JSON text. */
 export async function cloudChat(
-  cloud: { provider: CloudProvider; apiKey: string; model: string },
+  cloud: { provider: CloudProvider; apiKey: string; model: string; effort?: Effort | null },
   opts: CloudChatOptions,
 ): Promise<{ text: string; outputTokens: number }> {
   const schema = cloudSchema(opts.schema) as Record<string, unknown>;
@@ -203,8 +215,8 @@ export async function cloudChat(
         max_tokens: 16000,
         system: opts.system,
         messages,
-        // short, schema-shaped answers: low effort keeps the studio responsive
-        output_config: { effort: "low", format: { type: "json_schema", schema } },
+        // short, schema-shaped answers: low effort keeps the studio responsive (unless the user picks more in the chat box)
+        output_config: { effort: cloud.effort ?? "low", format: { type: "json_schema", schema } },
         ...(FALLBACK_MODELS.test(cloud.model) ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
       },
       { signal: opts.signal },
@@ -231,6 +243,8 @@ export async function cloudChat(
       messages: [{ role: "system", content: opts.system }, ...messages],
       // non-strict: strict mode would require every property to be listed as required
       response_format: { type: "json_schema", json_schema: { name: "output", schema, strict: false } },
+      // the effort picked in the chat box, on models that reason
+      ...(cloud.effort && REASONING_MODELS.test(cloud.model) ? { reasoning_effort: cloud.effort } : {}),
     },
     { signal: opts.signal },
   );

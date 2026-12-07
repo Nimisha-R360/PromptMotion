@@ -471,7 +471,7 @@ export async function generateMedia(projectId: string, index: number, kind: Medi
     const retry = attempt > 1 ? ` (retry ${attempt - 1}/2: ${lastProblem})` : "";
     r.status("generating", `Generating the ${what} for slide ${n}…${retry}`);
     try {
-      const result = await generateMedia_(kind, { prompt: shot.prompt, aspect: "16:9" }, (g) => {
+      const result = await generateMedia_(kind, { prompt: shot.prompt, aspect: "16:9", model: project.mediaModels?.[kind] }, (g) => {
         const detail = g.completed != null && g.total ? `step ${g.completed}/${g.total}` : g.percent != null ? `${g.percent}%` : g.queuePosition ? `queue position ${g.queuePosition}` : g.stage.replace(/_/g, " ");
         r.status("generating", `Generating the ${what} for slide ${n}: ${detail} · ${clock(g.elapsedMs)}${retry}`);
       });

@@ -3,6 +3,7 @@ import { apiError, sse } from "@/lib/api";
 import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
 import { ActionError, generateMedia } from "@agents/actions";
+import { withUsage } from "@agents/usage";
 import { setActivity } from "@agents/llm";
 
 export const runtime = "nodejs";
@@ -39,14 +40,15 @@ export async function POST(req: Request, { params }: Ctx) {
     try {
       await job.run(async () => {
         await addMessage(id, "user", "text", prompt ? `Generate a ${what} for slide ${index + 1}: ${prompt}` : `Generate a ${what} for slide ${index + 1}`, { index });
-        await generateMedia(id, index, kind, { description: prompt }, {
+        // counted for this project (and its owner): the shot prompt's model calls and the generation
+        await withUsage({ projectId: id }, () => generateMedia(id, index, kind, { description: prompt }, {
           status: (phase, text) => {
             setActivity({ projectId: id, phase, label: text });
             job.setLabel(text);
             send("status", { text, phase });
           },
           progress: (tokens) => send("progress", { tokens }),
-        });
+        }));
         send("done", await getProject(id));
       });
     } catch (e) {

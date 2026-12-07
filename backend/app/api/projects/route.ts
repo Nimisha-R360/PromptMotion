@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { userFromRequest } from "@/lib/users";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { addMessage, createProject, getProject, listProjects } from "@/lib/data/projects";
@@ -27,7 +28,8 @@ export async function POST(req: Request) {
   if (blocked) return apiError(422, "content_blocked", blocked);
   const options = parsed.data.options ?? {};
   const title = prompt.split(/[.\n!?]/)[0].slice(0, 70) || "Untitled video";
-  const id = await createProject({ title, mode: "prompt", prompt, stage: "outline", options, ...(options.mood ? { mood: options.mood } : {}) });
+  const userId = (await userFromRequest(req))?.id ?? null;
+  const id = await createProject({ title, mode: "prompt", prompt, stage: "outline", options, ...(options.mood ? { mood: options.mood } : {}), userId });
   await addMessage(id, "user", "text", prompt, hasStartOptions(options) ? { options } : undefined);
   return NextResponse.json(await getProject(id), { status: 201 });
 }

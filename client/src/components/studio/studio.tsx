@@ -53,6 +53,7 @@ export function Studio({
   onOpenLibrary,
   onOpenVideos,
   onOpenBin,
+  onOpenTemplates,
 }: {
   /** side panel open on arrival (the home page's "Explore the library" opens the library) */
   initialPanel?: PanelId | null;
@@ -71,6 +72,8 @@ export function Studio({
   onOpenVideos?: () => void;
   /** the rail's Bin opens the Bin page */
   onOpenBin?: () => void;
+  /** the rail's Templates goes to /templates */
+  onOpenTemplates?: () => void;
 } = {}) {
   const studio = useStudio();
   const [registry, setRegistry] = useState<Registry | null>(null);
@@ -313,6 +316,7 @@ export function Studio({
     onNewVideo: () => studio.openProject(null),
     onOpenVideos: () => onOpenVideos?.(),
     onOpenBin: () => onOpenBin?.(),
+    onOpenTemplates: () => onOpenTemplates?.(),
   };
 
   return (

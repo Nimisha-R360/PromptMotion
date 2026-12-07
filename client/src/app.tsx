@@ -8,26 +8,37 @@ import { HomePage } from "@/components/home/home-page";
 import { LibraryPage } from "@/components/library/library-page";
 import { VideosPage } from "@/components/videos/videos-page";
 import { BinPage } from "@/components/bin/bin-page";
+import { AdminPage } from "@/components/admin/admin-page";
 import { AppShell, type ShellPage } from "@/components/shell/app-shell";
 import { ROUTES, signOut, useSession } from "@/lib/auth";
 import type { StartOptions } from "@backend/lib/start-options";
 
 /**
- * Routes (URL hash):
- *   signed out — #/login, #/signup → the auth page; the protected #/videos, #/bin, #/library and #/studio → #/login;
+ * Routes (URL path, named after the nav):
+ *   signed in  — / → home, /videos → the user's videos, /library → the component library, /templates → home with the
+ *                templates panel, /trash → the Bin (deleted videos, kept 30 days), /project → the video studio
+ *                (?p=<id> opens a project); #/login and #/signup go home
+ *   signed out — #/login, #/signup → the auth page; the protected pages above (not /) → #/login;
  *                anything else → the landing page (/landing)
- *   signed in  — (none) → home, #/videos → the user's videos, #/bin → deleted videos (kept 30 days), #/library → the component library, #/studio → the
- *                video studio (?p=<id> opens a project); #/login and #/signup go home
- * Home, Videos and Library share the left sidebar (AppShell); the studio keeps its own full-screen layout.
+ *                /admin → the admin console (model usage, token limits, models, API keys; its own admin sign-in)
+ * Old hash links (#/videos, #/library, #/bin, #/studio) are redirected to their paths.
+ * Home, Videos, Library, Templates and Bin share the left sidebar (AppShell); the studio keeps its own full-screen layout.
  */
-type View = ShellPage;
+type View = ShellPage | "admin";
 type AuthMode = "signin" | "signup";
+/** the URL path of each page */
+const PATHS: Record<View, string> = { home: "/", videos: "/videos", library: "/library", templates: "/templates", bin: "/trash", studio: "/project", admin: "/admin" };
+const LEGACY_HASH: Record<string, View> = { videos: "videos", library: "library", bin: "bin", studio: "studio" };
 const hashRoute = () => window.location.hash.replace(/^#\/?/, "").split("?")[0];
-const readView = (): View => {
-  const h = hashRoute();
-  return h === "studio" || h === "library" || h === "videos" || h === "bin" ? h : "home";
-};
+const pathRoute = () => window.location.pathname.replace(/\/+$/, "") || "/";
+const pathView = (): View | null => (Object.keys(PATHS) as View[]).find((v) => PATHS[v] === pathRoute()) ?? null;
+const readView = (): View => pathView() ?? "home";
 const readAuthMode = (): AuthMode | null => (hashRoute() === "signup" ? "signup" : hashRoute() === "login" ? "signin" : null);
+// old links (#/videos, #/studio?p=…): the same page at its path, before anything reads the URL
+{
+  const legacy = LEGACY_HASH[hashRoute()];
+  if (legacy) history.replaceState(null, "", PATHS[legacy] + window.location.search);
+}
 const setUrl = (url: string, replace = false) => (replace ? history.replaceState(null, "", url) : history.pushState(null, "", url));
 const setHash = (hash: string, replace = false) => setUrl(hash || window.location.pathname + window.location.search, replace);
 
@@ -55,22 +66,27 @@ export function App() {
   }, [session]);
 
   // signed out: protected pages go to sign-in, everything that isn't an auth page goes to the landing page
-  const route = hashRoute();
-  const toLanding = !session && !authMode && route !== "studio" && route !== "library" && route !== "videos" && route !== "bin";
+  const route = pathRoute();
+  // the admin console has its own sign-in (admin email + password), with or without an app session
+  const adminRoute = route === PATHS.admin;
+  const toLanding = !session && !authMode && !adminRoute && (pathView() ?? "home") === "home";
   useEffect(() => {
+    if (adminRoute && !readAuthMode()) return;
     if (session) {
-      if (readAuthMode()) setHash("", true); // already signed in: no auth page
+      // already signed in: no auth page (a new sign-in starts at home), and an unknown path shows home at /
+      if (readAuthMode()) setUrl(view === "studio" ? PATHS.studio + window.location.search : PATHS[view], true);
+      else if (!pathView()) setUrl(PATHS.home + window.location.search, true);
       return;
     }
     if (toLanding) window.location.replace(ROUTES.landing);
     else if (!authMode) setHash("#/login", true);
-  }, [session, authMode, toLanding, route]);
+  }, [session, authMode, toLanding, route, view, adminRoute]);
   const mode: AuthMode = authMode ?? "signin";
 
   /** go to a page; the studio can open a project (?p=<id>), other pages drop it */
   const go = (v: View, projectId?: string) => {
     const search = v === "studio" && projectId ? `?p=${encodeURIComponent(projectId)}` : "";
-    const url = `${window.location.pathname}${search}${v === "home" ? "" : `#/${v}`}`;
+    const url = `${PATHS[v]}${search}`;
     if (url !== window.location.pathname + window.location.search + window.location.hash) setUrl(url);
     setNav({ view: v, at: session?.signedInAt ?? null });
   };
@@ -82,7 +98,9 @@ export function App() {
   return (
     <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
       <TooltipProvider delayDuration={250}>
-        {!session ? (
+        {adminRoute && !authMode ? (
+          <AdminPage onExit={() => go("home")} />
+        ) : !session ? (
           toLanding ? null : (
             <AuthPage
               mode={mode}
@@ -92,6 +110,8 @@ export function App() {
               }}
             />
           )
+        ) : view === "admin" ? (
+          <AdminPage onExit={() => go("home")} />
         ) : view === "studio" ? (
           <Studio
             onHome={() => go("home")}
@@ -105,6 +125,7 @@ export function App() {
             }}
             onOpenVideos={() => go("videos")}
             onOpenBin={() => go("bin")}
+            onOpenTemplates={() => go("templates")}
           />
         ) : (
           <AppShell
@@ -128,6 +149,7 @@ export function App() {
               onNewVideo: () => go("studio"),
               onOpenVideos: () => go("videos"),
               onOpenBin: () => go("bin"),
+              onOpenTemplates: () => go("templates"),
             }}
           >
             {view === "bin" ? (

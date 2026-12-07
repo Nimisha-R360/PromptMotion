@@ -22,7 +22,7 @@ function deletedAgo(iso: string) {
 const daysLeft = (purgeAt: string) => Math.max(0, Math.ceil((new Date(purgeAt).getTime() - Date.now()) / DAY));
 
 /**
- * The Bin (#/bin): videos the user deleted, kept for 30 days. Each can be restored (back to Videos, as it was) or
+ * The Bin (/trash): videos the user deleted, kept for 30 days. Each can be restored (back to Videos, as it was) or
  * deleted for good; after 30 days the server removes it for good on its own.
  */
 export function BinPage({ onOpenProject }: { onOpenProject: (id: string) => void }) {

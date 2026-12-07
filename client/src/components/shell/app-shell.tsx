@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTheme } from "next-themes";
-import { Clapperboard, Film, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, Sun, Trash2, type LucideIcon } from "lucide-react";
+import { Clapperboard, Film, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, ShieldCheck, Sun, Trash2, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -8,7 +8,7 @@ import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { HomeRail, type HomeRailActions } from "./home-rail";
 
-export type ShellPage = "home" | "videos" | "library" | "studio" | "bin";
+export type ShellPage = "home" | "videos" | "library" | "templates" | "studio" | "bin";
 
 const NAV: { id: ShellPage; label: string; icon: LucideIcon; hint: string }[] = [
   { id: "home", label: "Home", icon: House, hint: "Overview" },
@@ -144,6 +144,11 @@ function SidebarBody({ page, session, onNavigate, onSignOut }: Omit<ShellProps, 
           <DropdownMenuContent side="top" align="start" className="w-56">
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">Signed in as {session.email}</DropdownMenuLabel>
             <DropdownMenuSeparator />
+            <DropdownMenuItem asChild>
+              <a href="/admin">
+                <ShieldCheck /> Admin console
+              </a>
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={onSignOut}>
               <LogOut /> Sign out
             </DropdownMenuItem>

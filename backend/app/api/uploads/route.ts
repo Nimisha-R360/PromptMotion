@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { userFromRequest } from "@/lib/users";
 import path from "node:path";
 import { apiError } from "@/lib/api";
 import { addMessage, createProject, getProject, replaceSlides } from "@/lib/data/projects";
@@ -49,7 +50,7 @@ export async function POST(req: Request) {
       }
     }
     const title = instructions.split(/[.\n!?]/)[0].slice(0, 70) || "Untitled video";
-    const id = await createProject({ title, mode: "prompt", prompt: instructions, stage: "outline" });
+    const id = await createProject({ title, mode: "prompt", prompt: instructions, stage: "outline", userId: (await userFromRequest(req))?.id ?? null });
     const media: string[] = [];
     // sequential: keeps the files in the order they were attached
     for (const f of checked) media.push(await saveAsset(id, f.data, f.mime, f.name));
@@ -72,7 +73,7 @@ export async function POST(req: Request) {
   if (blocked) return apiError(422, "content_blocked", blocked);
 
   const sourceName = files.map((f) => f.name).join(", ").slice(0, 200);
-  const id = await createProject({ title: deck.title, mode: "upload", prompt: instructions, stage: "outline_review", sourceName });
+  const id = await createProject({ title: deck.title, mode: "upload", prompt: instructions, stage: "outline_review", sourceName, userId: (await userFromRequest(req))?.id ?? null });
   const briefs: SlideBrief[] = [];
   // sequential: keeps the slides' images in upload order
   for (const s of deck.slides.slice(0, 40)) briefs.push({ ...s.brief, locked: true, image: s.image ? await saveDeckImage(id, s.image.data, s.image.mime) : undefined });

@@ -5,6 +5,7 @@ import { listMedia } from "@/lib/assets";
 import type { SlideSpec } from "@/runtime/types";
 import { OUTPUT_MODES, type Message, type Mood, type OutputMode, type Project, type ProjectMode, type ProjectStage, type ProjectSummary, type BinItem, type Slide, type SlideBrief, type SlideStatus } from "@/lib/types";
 import { parseStartOptions, type StartOptions } from "@/lib/start-options";
+import { DEFAULT_MEDIA_MODELS, type MediaModels } from "@/lib/media-models";
 import { parseVoiceSettings, type VoiceSettings } from "@/lib/voice/voices";
 
 interface ProjectRow {
@@ -61,10 +62,12 @@ export async function createProject(input: {
   stage?: ProjectStage;
   sourceName?: string;
   options?: StartOptions;
+  /** the signed-in user creating it (their usage on it is counted for them) */
+  userId?: string | null;
 }): Promise<string> {
   const id = nanoid(12);
   await exec(
-    `INSERT INTO projects (id, title, mode, prompt, theme, mood, stage, source_name, options) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    `INSERT INTO projects (id, title, mode, prompt, theme, mood, stage, source_name, options, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       id,
       input.title.slice(0, 120),
@@ -75,6 +78,7 @@ export async function createProject(input: {
       input.stage ?? "outline",
       input.sourceName ?? null,
       json(input.options ?? {}),
+      input.userId ?? null,
     ],
   );
   return id;
@@ -84,6 +88,25 @@ export async function createProject(input: {
 function readOutput(v: unknown): OutputMode {
   const o = v && typeof v === "object" ? (v as { output?: unknown }).output : undefined;
   return OUTPUT_MODES.includes(o as OutputMode) ? (o as OutputMode) : "slides";
+}
+
+function readMediaModels(v: unknown): MediaModels {
+  const o = v && typeof v === "object" ? (v as { imageModel?: unknown; videoModel?: unknown }) : {};
+  // ids are checked against the admin console's catalog when they are saved
+  const ok = (x: unknown): x is string => typeof x === "string" && x.length > 0 && x.length <= 120;
+  return {
+    image: ok(o.imageModel) ? o.imageModel : DEFAULT_MEDIA_MODELS.image,
+    video: ok(o.videoModel) ? o.videoModel : DEFAULT_MEDIA_MODELS.video,
+  };
+}
+
+/** Choose the image / video model for generated slides (kept with the project's options). */
+export async function setMediaModels(id: string, models: Partial<MediaModels>) {
+  const patch: Record<string, string> = {};
+  if (models.image) patch.imageModel = models.image;
+  if (models.video) patch.videoModel = models.video;
+  if (!Object.keys(patch).length) return;
+  await exec(`UPDATE projects SET options = options || $2::jsonb, updated_at = now() WHERE id = $1`, [id, json(patch)]);
 }
 
 /** Choose what each slide is made of: animated slides only, or a generated image / video clip per slide. */
@@ -136,6 +159,7 @@ export async function getProject(id: string): Promise<Project | null> {
     sourceName: p.source_name,
     options: readOptions(p.options),
     output: readOutput(p.options),
+    mediaModels: readMediaModels(p.options),
     voiceover: readVoice(p.voice),
     createdAt: p.created_at,
     updatedAt: p.updated_at,
