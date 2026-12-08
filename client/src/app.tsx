@@ -8,6 +8,8 @@ import { HomePage } from "@/components/home/home-page";
 import { LibraryPage } from "@/components/library/library-page";
 import { VideosPage } from "@/components/videos/videos-page";
 import { BinPage } from "@/components/bin/bin-page";
+import { CharactersPage } from "@/components/characters/characters-page";
+import { NewCharacterPage } from "@/components/characters/new-character-page";
 import { AdminPage } from "@/components/admin/admin-page";
 import { AppShell, type ShellPage } from "@/components/shell/app-shell";
 import { ROUTES, signOut, useSession } from "@/lib/auth";
@@ -16,7 +18,8 @@ import type { StartOptions } from "@backend/lib/start-options";
 /**
  * Routes (URL path, named after the nav):
  *   signed in  — / → home, /videos → the user's videos, /library → the component library, /templates → home with the
- *                templates panel, /trash → the Bin (deleted videos, kept 30 days), /project → the video studio
+ *                templates panel, /trash → the Bin (deleted videos, kept 30 days), /characters → the user's reusable
+ *                characters, /characters/new → create a character (themes + prompt), /project → the video studio
  *                (?p=<id> opens a project); #/login and #/signup go home
  *   signed out — #/login, #/signup → the auth page; the protected pages above (not /) → #/login;
  *                anything else → the landing page (/landing)
@@ -24,10 +27,10 @@ import type { StartOptions } from "@backend/lib/start-options";
  * Old hash links (#/videos, #/library, #/bin, #/studio) are redirected to their paths.
  * Home, Videos, Library, Templates and Bin share the left sidebar (AppShell); the studio keeps its own full-screen layout.
  */
-type View = ShellPage | "admin";
+type View = ShellPage | "admin" | "newCharacter";
 type AuthMode = "signin" | "signup";
 /** the URL path of each page */
-const PATHS: Record<View, string> = { home: "/", videos: "/videos", library: "/library", templates: "/templates", bin: "/trash", studio: "/project", admin: "/admin" };
+const PATHS: Record<View, string> = { home: "/", videos: "/videos", library: "/library", templates: "/templates", bin: "/trash", characters: "/characters", newCharacter: "/characters/new", studio: "/project", admin: "/admin" };
 const LEGACY_HASH: Record<string, View> = { videos: "videos", library: "library", bin: "bin", studio: "studio" };
 const hashRoute = () => window.location.hash.replace(/^#\/?/, "").split("?")[0];
 const pathRoute = () => window.location.pathname.replace(/\/+$/, "") || "/";
@@ -112,6 +115,8 @@ export function App() {
           )
         ) : view === "admin" ? (
           <AdminPage onExit={() => go("home")} />
+        ) : view === "newCharacter" ? (
+          <NewCharacterPage onBack={() => go("characters")} />
         ) : view === "studio" ? (
           <Studio
             onHome={() => go("home")}
@@ -150,10 +155,13 @@ export function App() {
               onOpenVideos: () => go("videos"),
               onOpenBin: () => go("bin"),
               onOpenTemplates: () => go("templates"),
+              onOpenCharacters: () => go("characters"),
             }}
           >
             {view === "bin" ? (
               <BinPage key="bin" onOpenProject={(id) => go("studio", id)} />
+            ) : view === "characters" ? (
+              <CharactersPage key="characters" session={session} onNewCharacter={() => go("newCharacter")} />
             ) : view === "videos" ? (
               <VideosPage key="videos" onOpenProject={(id) => go("studio", id)} onNewVideo={() => go("studio")} />
             ) : view === "library" ? (

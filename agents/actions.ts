@@ -1,6 +1,6 @@
 import "server-only";
 import { addMessage, deleteSlideAt, getProject, insertSlideAfter, moveSlideTo, patchSlideSpec, replaceSlides, saveSlideSpec, setSlideStatus, updateProject, updateSlideBrief } from "@backend/lib/data/projects";
-import { generateOutline, generateSlide, KEEP_RE, themeFromFeedback } from "@agents/designer";
+import { generateOutline, KEEP_RE, themeFromFeedback } from "@agents/designer";
 import { DESIGNER_SYSTEM, slotsFor } from "@agents/designer/schema";
 import { isWarm, type LlmPhase } from "@agents/llm";
 import { getComponent } from "@backend/runtime/registry";
@@ -20,9 +20,9 @@ import { throwIfCancelled } from "@agents/cancel";
 import { assertSafe, slideWords } from "@agents/moderation";
 import { leaksPrompt, sanitize } from "@agents/injection";
 import { ensureCoverage, keepCopyForStyleFeedback, markUngrounded, userText } from "@agents/grounding";
-import { generateMedia as generateMedia_, GenerationError, type MediaKind } from "@agents/generate";
+import type { MediaKind, MediaProgress } from "@agents/generate";
 import { writeShot } from "@agents/flow/shot-writer";
-import { checkTake } from "@agents/flow/critic";
+import { runAnimationAgent, runImageAgent, runVideoAgent, TakeRejectedError } from "@agents/subagents";
 
 const LEAKED = "I stopped before saving: the generated text repeated my internal instructions instead of your content. Nothing was changed — please try again.";
 
@@ -125,16 +125,17 @@ export async function designSlide(projectId: string, index: number, feedback: st
   const of = `slide ${index + 1} of ${project.slides.length}`;
   r.status(feedback ? "redesigning" : "designing", (feedback ? `Redesigning ${of} with your feedback…` : `Designing ${of}…`) + ((await isWarm(DESIGNER_SYSTEM)) ? "" : COLD));
   const memory = await designerMemory({ projectId });
-  const res = await generateSlide(
-    project,
+  // the animation agent designs the scene; this workflow checks and saves it
+  const res = await runAnimationAgent({
+    context: project,
     index,
     feedback,
-    ({ tokens }) => {
+    memory,
+    onProgress: ({ tokens }) => {
       r.progress?.(tokens);
       r.status("validating", `Checking and composing ${of}…`);
     },
-    memory,
-  );
+  });
   // content safety: the slide's words (and voiceover script) are checked before the design is saved
   throwIfCancelled();
   // grounding (2.9): look-only feedback keeps the slide's words; figures nobody gave us are marked as examples
@@ -464,26 +465,24 @@ export async function generateMedia(projectId: string, index: number, kind: Medi
   const shot = await writeShot(project, index, kind, { description: opts.description, feedback: opts.feedback, previous: opts.feedback ? previous : undefined });
   // content safety: the written prompt is checked like any request before a generator sees it
   await assertSafe(shot.prompt, "request");
-  let take: Awaited<ReturnType<typeof generateMedia_>> | null = null;
-  let lastProblem = "";
-  for (let attempt = 1; attempt <= 3 && !take; attempt++) {
-    throwIfCancelled();
-    const retry = attempt > 1 ? ` (retry ${attempt - 1}/2: ${lastProblem})` : "";
-    r.status("generating", `Generating the ${what} for slide ${n}…${retry}`);
-    try {
-      const result = await generateMedia_(kind, { prompt: shot.prompt, aspect: "16:9", model: project.mediaModels?.[kind] }, (g) => {
-        const detail = g.completed != null && g.total ? `step ${g.completed}/${g.total}` : g.percent != null ? `${g.percent}%` : g.queuePosition ? `queue position ${g.queuePosition}` : g.stage.replace(/_/g, " ");
-        r.status("generating", `Generating the ${what} for slide ${n}: ${detail} · ${clock(g.elapsedMs)}${retry}`);
-      });
-      const verdict = checkTake(result, kind);
-      if (verdict.ok) take = result;
-      else lastProblem = verdict.reason;
-    } catch (e) {
-      if (!(e instanceof GenerationError) || !e.retryable || attempt === 3) throw e;
-      lastProblem = e.message;
-    }
+  // the image / video agent generates the take (critic checks and up to 2 retries inside); this workflow reports and places it
+  type Attempt = { attempt: number; maxAttempts: number; retryReason?: string };
+  const retry = (a: Attempt) => (a.attempt > 1 ? ` (retry ${a.attempt - 1}/${a.maxAttempts - 1}: ${a.retryReason})` : "");
+  const hooks = {
+    onAttempt: (a: Attempt) => r.status("generating", `Generating the ${what} for slide ${n}…${retry(a)}`),
+    onProgress: (g: MediaProgress, a: Attempt) => {
+      const detail = g.completed != null && g.total ? `step ${g.completed}/${g.total}` : g.percent != null ? `${g.percent}%` : g.queuePosition ? `queue position ${g.queuePosition}` : g.stage.replace(/_/g, " ");
+      r.status("generating", `Generating the ${what} for slide ${n}: ${detail} · ${clock(g.elapsedMs)}${retry(a)}`);
+    },
+  };
+  const job = { prompt: shot.prompt, aspect: "16:9" as const, model: project.mediaModels?.[kind] };
+  let take;
+  try {
+    take = kind === "video" ? await runVideoAgent(job, hooks) : await runImageAgent(job, hooks);
+  } catch (e) {
+    if (e instanceof TakeRejectedError) throw new ActionError(`The ${what} for slide ${n} failed the quality check ${e.attempts} times: ${e.reason}. Try again or describe it differently.`);
+    throw e;
   }
-  if (!take) throw new ActionError(`The ${what} for slide ${n} failed the quality check 3 times: ${lastProblem}. Try again or describe it differently.`);
   throwIfCancelled();
   const ref = await saveAsset(projectId, take.data, take.mime, `${kind}-slide-${n}.${EXT[take.mime] ?? (kind === "video" ? "mp4" : "png")}`);
   const placed = await placeMedia(projectId, index, [ref], undefined, r);

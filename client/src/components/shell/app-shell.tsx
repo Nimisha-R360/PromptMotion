@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTheme } from "next-themes";
-import { Clapperboard, Film, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, ShieldCheck, Sun, Trash2, type LucideIcon } from "lucide-react";
+import { Clapperboard, Film, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, ShieldCheck, Sun, Trash2, UsersRound, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -8,12 +8,13 @@ import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { HomeRail, type HomeRailActions } from "./home-rail";
 
-export type ShellPage = "home" | "videos" | "library" | "templates" | "studio" | "bin";
+export type ShellPage = "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters";
 
 const NAV: { id: ShellPage; label: string; icon: LucideIcon; hint: string }[] = [
   { id: "home", label: "Home", icon: House, hint: "Overview" },
   { id: "videos", label: "Videos", icon: Film, hint: "Your videos" },
   { id: "library", label: "Library", icon: LayoutGrid, hint: "Components, code & previews" },
+  { id: "characters", label: "Characters", icon: UsersRound, hint: "Reusable characters for your videos" },
   { id: "studio", label: "Video studio", icon: Clapperboard, hint: "Create with the AI director" },
   { id: "bin", label: "Bin", icon: Trash2, hint: "Deleted videos (kept 30 days)" },
 ];

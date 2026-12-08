@@ -221,7 +221,37 @@ export const api = {
   /** what the Director agent remembers about a project */
   memory: (id: string) => request(`/api/projects/${id}/memory`, { cache: "no-store" }).then(json<ProjectMemory>),
   forgetMemory: (id: string, memoryId: string) => request(`/api/projects/${id}/memory/${memoryId}`, { method: "DELETE" }).then(json<void>),
+  /** the signed-in user's reusable characters */
+  characters: () =>
+    request("/api/characters", { cache: "no-store" })
+      .then(json<{ data: Character[] }>)
+      .then((r) => r.data),
+  createCharacter: (body: { name: string; description: string; image?: File }) => request("/api/characters", { method: "POST", body: characterForm(body) }).then(json<Character>),
+  /** `image: null` removes the reference image */
+  updateCharacter: (id: string, body: { name?: string; description?: string; image?: File | null }) =>
+    request(`/api/characters/${encodeURIComponent(id)}`, { method: "PATCH", body: characterForm(body) }).then(json<Character>),
+  deleteCharacter: (id: string) => request(`/api/characters/${encodeURIComponent(id)}`, { method: "DELETE" }).then(json<void>),
 };
+
+/** A reusable character (backend/lib/characters.ts): name, look and reference image, kept in the user's character library. */
+export interface Character {
+  id: string;
+  name: string;
+  description: string;
+  /** address of the reference image, or null when it has none yet */
+  image: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function characterForm(body: { name?: string; description?: string; image?: File | null }) {
+  const fd = new FormData();
+  if (body.name !== undefined) fd.append("name", body.name);
+  if (body.description !== undefined) fd.append("description", body.description);
+  if (body.image) fd.append("image", body.image);
+  else if (body.image === null) fd.append("removeImage", "1");
+  return fd;
+}
 
 export type GeneratorStatus = Record<"image" | "video", { provider: string; ready: boolean; hint?: string }>;
 

@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -45,16 +46,19 @@ export interface HomeRailActions {
   onOpenBin: () => void;
   /** go to /templates (home with the templates panel open) */
   onOpenTemplates: () => void;
+  /** open the Characters page (reusable characters); without it the rail has no Characters button */
+  onOpenCharacters?: () => void;
 }
 
 type HomePanel = "library" | "templates";
 /** rail items: Videos and Bin are pages of their own (like the full Library), the others open a quick panel */
-type RailItem = HomePanel | "videos" | "bin";
+type RailItem = HomePanel | "videos" | "bin" | "characters";
 
 const ITEMS: { id: RailItem; label: string; icon: LucideIcon }[] = [
   { id: "videos", label: "Videos", icon: Film },
   { id: "library", label: "Library", icon: LayoutGrid },
   { id: "templates", label: "Templates", icon: Sparkles },
+  { id: "characters", label: "Characters", icon: UsersRound },
   { id: "bin", label: "Bin", icon: Trash2 },
 ];
 
@@ -75,7 +79,7 @@ export function HomeRail({
   onSignOut,
 }: {
   /** the page the rail sits beside: Home, Videos, Library, or the Studio's start screen */
-  page: "home" | "videos" | "library" | "templates" | "studio" | "bin";
+  page: "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters";
   session: Session;
   actions: HomeRailActions;
   onHome: () => void;
@@ -127,14 +131,15 @@ export function HomeRail({
           <House className={cn("size-5", page === "home" && !panel && "text-primary")} />
           Home
         </button>
-        {ITEMS.map(({ id, label, icon: Icon }) => {
+        {ITEMS.filter(({ id }) => id !== "characters" || actions.onOpenCharacters).map(({ id, label, icon: Icon }) => {
           // Videos and (on the Library page) Library are pages: on their own page they just close any open panel
-          const current = (page === "library" && id === "library") || (page === "videos" && id === "videos") || (page === "bin" && id === "bin");
+          const current = (page === "library" && id === "library") || (page === "videos" && id === "videos") || (page === "bin" && id === "bin") || (page === "characters" && id === "characters");
           const on = current ? !panel : panel === id;
           const open = () => {
             if (current) setPanel(null);
             else if (id === "videos") actions.onOpenVideos();
             else if (id === "bin") actions.onOpenBin();
+            else if (id === "characters") actions.onOpenCharacters?.();
             else if (id === "library") actions.onSearchLibrary("");
             else setPanel(on ? null : id);
           };

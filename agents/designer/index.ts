@@ -5,7 +5,7 @@ import { chatJson, LlmUnavailableError } from "@agents/llm";
 import { THEMES, isLightTheme } from "@backend/runtime/themes";
 import { LAYOUTS, SLOT_CATEGORY, STYLES, type Framework, type Layout, type SlideSpec, type Slot } from "@backend/runtime/types";
 import { remocnCandidates } from "@backend/runtime/remocn/registry";
-import { MOODS, type MediaAsset, type Mood, type Project, type SlideBrief } from "@backend/lib/types";
+import { MOODS, type MediaAsset, type Mood, type Project, type Slide, type SlideBrief } from "@backend/lib/types";
 import { DESIGNER_SYSTEM, GROUP_LAYOUTS, LAYOUT_GROUP, designOnlySchema, outlineSchema, slideSchema, slotsFor, type ExtraIds } from "./schema";
 import { compatibleLayouts, engineForIndex, normalizeSpec, pickAnimations } from "./normalize";
 import { MAX_SLIDES, MIN_SLIDES, startOptionsBrief, type StartOptions } from "@backend/lib/start-options";
@@ -228,7 +228,16 @@ const CONTENT_EDIT_RE =
 const REMOVE_RE = /\b(remove|delete|drop|without)\b/i;
 export const isContentEdit = (feedback: string | undefined) => !!feedback && CONTENT_EDIT_RE.test(feedback);
 
-export async function generateSlide(project: Project, index: number, feedback: string | undefined, onProgress?: Progress, memory?: DesignerMemory): Promise<SlideResult> {
+/**
+ * What designing one slide needs from its video (a Project is one as it is): the title, mood, theme, start options,
+ * request, uploaded media and the slides (outline, neighbour, this slide's brief). Lets the animation agent
+ * (agents/subagents/animation) design a scene for workflows that aren't a whole project.
+ */
+export type DesignContext = Pick<Project, "title" | "mood" | "theme" | "options" | "prompt" | "sourceName" | "media"> & {
+  slides: Pick<Slide, "brief" | "spec" | "revision">[];
+};
+
+export async function generateSlide(project: DesignContext, index: number, feedback: string | undefined, onProgress?: Progress, memory?: DesignerMemory): Promise<SlideResult> {
   const slide = project.slides[index];
   const brief = { ...slide.brief };
   const total = project.slides.length;
