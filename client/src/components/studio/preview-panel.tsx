@@ -37,6 +37,7 @@ export function PreviewPanel({
   recent,
   onOpenPanel,
   startTools,
+  startSwitch,
 }: {
   studio: Studio;
   registry: Registry | null;
@@ -44,6 +45,8 @@ export function PreviewPanel({
   onOpenPanel: (panel: PanelId) => void;
   /** shown at the right of the start screen's title row (model status, ⋯ menu) */
   startTools?: React.ReactNode;
+  /** shown above the start screen's title: Slides · Image · Video (Image and Video have their own start screen) */
+  startSwitch?: React.ReactNode;
 }) {
   const { project, busy, previewIndex, scope } = studio;
   // app view: preview the same HTML at a tablet / mobile viewport (hooks must run before the early return)
@@ -119,7 +122,7 @@ export function PreviewPanel({
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [isBusy]);
-  if (!project) return <Landing studio={studio} recent={recent} tools={startTools} />;
+  if (!project) return <Landing studio={studio} recent={recent} tools={startTools} switcher={startSwitch} />;
 
   const openEditor = (index: number) => {
     frameRef.current?.contentWindow?.postMessage({ type: "pm:pause" }, "*");
@@ -372,30 +375,58 @@ function BusyOverlay({ status, tokens, startedAt, onCancel, dim }: { status: str
   );
 }
 
-type ExampleCategory = "School" | "Business" | "Marketing";
-const EXAMPLE_CATEGORIES: ExampleCategory[] = ["School", "Business", "Marketing"];
+// the examples are for the marketing team: launches, offers, social posts and campaign results
+type ExampleCategory = "Launches" | "Offers" | "Social" | "Results";
+const EXAMPLE_CATEGORIES: ExampleCategory[] = ["Launches", "Offers", "Social", "Results"];
 const EXAMPLES: { category: ExampleCategory; text: string; options: StartOptions }[] = [
-  { category: "School", text: "Explain the atomic model for 9th graders: Dalton, Thomson, Rutherford, Bohr and the modern model.", options: { template: "lesson" } },
-  { category: "School", text: "How the water cycle works: evaporation, condensation, precipitation and collection.", options: { template: "lesson", audience: "Kids", mood: "playful" } },
   {
-    category: "School",
-    text: "Explain how solar panels turn sunlight into electricity, with a stats slide (efficiency 22%, cost down 89% since 2010).",
-    options: { template: "explainer", audience: "Students" },
-  },
-  { category: "Business", text: "Quarterly business review: revenue $4.2M (+38%), 1,200 new customers, churn 2.1%, roadmap for next quarter.", options: { template: "report" } },
-  {
-    category: "Business",
-    text: "Onboarding for new employees: our mission, how the teams work together, the tools we use, the first-week checklist.",
-    options: { template: "explainer", audience: "Professionals" },
-  },
-  { category: "Business", text: "Our new expense policy: what is covered, spending limits, how to submit receipts, approval times.", options: { template: "explainer", audience: "Professionals" } },
-  {
-    category: "Marketing",
+    category: "Launches",
     text: "Launch video for 'Nimbus', an AI note-taking app: the problem, 3 key features, pricing from $8/month, call to action.",
     options: { template: "launch" },
   },
-  { category: "Marketing", text: "3 quick tips to sleep better tonight, ending with 'Follow for more'.", options: { template: "reel" } },
-  { category: "Marketing", text: "Black Friday sale: 40% off all plans until Sunday, 3 reasons to upgrade now, code BF40.", options: { template: "reel", mood: "bold" } },
+  {
+    category: "Launches",
+    text: "Our new mobile app is live: what's new, 3 screens to show, where to download it, and the launch-week offer.",
+    options: { template: "launch", audience: "Customers" },
+  },
+  {
+    category: "Launches",
+    text: "Introduce our new premium plan to current customers: what they get, the price, and how to upgrade in 2 steps.",
+    options: { template: "launch", audience: "Customers" },
+  },
+  { category: "Offers", text: "Black Friday sale: 40% off all plans until Sunday, 3 reasons to upgrade now, code BF40.", options: { template: "reel", mood: "bold" } },
+  {
+    category: "Offers",
+    text: "Festive offer: double reward points on every purchase this weekend, how to redeem them, ends Sunday night.",
+    options: { template: "reel", audience: "Customers", mood: "energetic" },
+  },
+  { category: "Offers", text: "Refer a friend: you both get $10 off, 3 simple steps, share your link today.", options: { template: "reel", audience: "Customers" } },
+  { category: "Social", text: "3 quick tips to get more from our app, ending with 'Follow for more'.", options: { template: "reel" } },
+  {
+    category: "Social",
+    text: "Customer story: how a small café brought back 30% more repeat customers with our app, with a quote from the owner.",
+    options: { template: "explainer", audience: "General public" },
+  },
+  {
+    category: "Social",
+    text: "Invite to our product webinar on 12 March: the topic, 3 speakers, what you will learn, and how to register.",
+    options: { template: "launch", audience: "Professionals" },
+  },
+  {
+    category: "Results",
+    text: "Festive campaign results for the leadership team: reach 1.2M, clicks up 45%, cost per lead down 18%, what we do next.",
+    options: { template: "report", audience: "Professionals" },
+  },
+  {
+    category: "Results",
+    text: "Monthly social media report: followers +8,400, top 3 posts, engagement rate 4.6%, plan for next month.",
+    options: { template: "report", audience: "Professionals" },
+  },
+  {
+    category: "Results",
+    text: "Marketing plan for next quarter: goals, 3 campaigns, budget split by channel, and how we will measure success.",
+    options: { template: "report", audience: "Professionals" },
+  },
 ];
 
 const TEMPLATE_ICON: Record<TemplateId, LucideIcon> = { lesson: GraduationCap, explainer: Lightbulb, launch: Rocket, reel: Smartphone, report: ChartColumn };
@@ -448,10 +479,10 @@ function OptionSelect({
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-function Landing({ studio, recent, tools }: { studio: Studio; recent: ProjectSummary[]; tools?: React.ReactNode }) {
+function Landing({ studio, recent, tools, switcher }: { studio: Studio; recent: ProjectSummary[]; tools?: React.ReactNode; switcher?: React.ReactNode }) {
   const [prompt, setPrompt] = useState("");
   const [opts, setOpts] = useState<StartOptions>({});
-  const [category, setCategory] = useState<ExampleCategory>("School");
+  const [category, setCategory] = useState<ExampleCategory>("Launches");
   const [drag, setDrag] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   // slides / images wait here until the user presses the button (nothing uploads or runs on drop)
@@ -486,11 +517,14 @@ function Landing({ studio, recent, tools }: { studio: Studio; recent: ProjectSum
     <ScrollArea className="h-full">
       <div className="mx-auto flex w-full max-w-7xl flex-col gap-8 px-4 py-8 sm:px-8 sm:py-10">
         <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="text-[28px] leading-tight font-medium">New video</h1>
-            <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
-              Describe it or drop in your slides. The director plans the story and designs each slide, you approve or redesign every one, and it exports as one HTML file.
-            </p>
+          <div className="flex min-w-0 flex-col items-start gap-4">
+            {switcher}
+            <div>
+              <h1 className="text-[28px] leading-tight font-medium">New video</h1>
+              <p className="mt-1 max-w-2xl text-sm text-muted-foreground">
+                Describe it or drop in your slides. The director plans the story and designs each slide, you approve or redesign every one, and it exports as one HTML file.
+              </p>
+            </div>
           </div>
           {tools}
         </div>

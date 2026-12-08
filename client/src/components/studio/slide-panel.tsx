@@ -89,6 +89,12 @@ export function SlidePanel({ studio, registry, onChangeSlot, onChangeCard }: { s
                       <span className="truncate">{m?.name ?? id ?? "None"}</span>
                     </span>
                   </span>
+                  {/* put on from the library (or any remocn component): what it replaced comes back */}
+                  {id && (spec.replaced?.[slot] || id.startsWith("remocn.")) && (
+                    <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={() => studio.removeComponent(id, m?.name)} disabled={busy} aria-label={`Remove ${m?.name ?? id}`}>
+                      Remove
+                    </Button>
+                  )}
                   <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={() => onChangeSlot(slot)} disabled={busy}>
                     Change
                   </Button>

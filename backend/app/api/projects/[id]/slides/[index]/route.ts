@@ -6,6 +6,7 @@ import { getProject, patchSlideSpec, updateSlideBrief } from "@/lib/data/project
 import { getComponent } from "@/runtime/registry";
 import { LAYOUTS, STYLES, SLOT_CATEGORY, type SlideSpec, type Slot } from "@/runtime/types";
 import { normalizeSpec } from "@agents/designer/normalize";
+import { putComponent, takeOffComponent } from "@agents/designer/library";
 import { CARD_IDS } from "@/runtime/cards";
 
 export const runtime = "nodejs";
@@ -27,6 +28,8 @@ const Text = z.object({
 const Body = z.object({
   text: Text.optional(),
   animations: z.record(z.string(), z.string()).optional(),
+  /** a library component to take off the slide: what it replaced comes back */
+  removeComponent: z.string().max(120).optional(),
   layout: z.enum(LAYOUTS).optional(),
   duration: z.number().min(3).max(20).optional(),
   style: z.enum(STYLES).optional(),
@@ -45,14 +48,20 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
 
-  const animations = { ...slide.spec.animations };
+  let spec: SlideSpec = slide.spec;
   for (const [slot, compId] of Object.entries(parsed.data.animations ?? {})) {
     const cat = SLOT_CATEGORY[slot as Slot];
     if (!cat) return apiError(400, "invalid_slot", `Unknown slot "${slot}"`);
     if (getComponent(compId)?.category !== cat) return apiError(400, "invalid_component", `${compId} cannot be used for ${slot}`);
-    animations[slot as Slot] = compId;
+    // a scene makes the slide a showcase, a chart can turn a slide with numbers into a chart slide; the words and the
+    // voiceover stay, and the slide remembers what the component replaced
+    const toChart = slot === "chart" && parsed.data.layout === "chart" && !!spec.stats?.length;
+    spec = putComponent(spec, slot as Slot, compId, toChart ? "chart" : undefined);
   }
-  let spec: SlideSpec = { ...slide.spec, animations, duration: parsed.data.duration ?? slide.spec.duration, style: parsed.data.style ?? slide.spec.style };
+  const isVideo = project.media.find((m) => m.ref === slide.brief.image)?.kind === "video";
+  if (parsed.data.removeComponent)
+    spec = takeOffComponent(spec, parsed.data.removeComponent, { brief: slide.brief, index, total: project.slides.length, mood: project.mood, video: isVideo });
+  spec = { ...spec, duration: parsed.data.duration ?? spec.duration, style: parsed.data.style ?? spec.style };
   // undefined drops the key when saved (card removed)
   if (parsed.data.card !== undefined) spec = { ...spec, card: parsed.data.card ?? undefined };
   const text = parsed.data.text;
@@ -88,14 +97,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
     await updateSlideBrief(id, index, brief);
   }
-  // a remocn scene ("Use it" in the library) is the whole slide: it needs the showcase layout
-  const layout = parsed.data.animations?.scene && !parsed.data.layout ? "showcase" : parsed.data.layout;
+  const layout = parsed.data.layout;
   if (layout && layout !== spec.layout) {
     // an uploaded clip keeps a slide on split-image — unless the user explicitly picked a scene for it
-    const video = !parsed.data.animations?.scene && project.media.find((m) => m.ref === slide.brief.image)?.kind === "video";
-    spec = normalizeSpec({ ...spec, layout } as never, { ...slide.brief, ...(slide.brief.locked ? {} : { layout }) }, { index, mood: project.mood, video });
-    spec.animations = animations;
-    spec.style = parsed.data.style ?? slide.spec.style;
+    const video = !parsed.data.animations?.scene && isVideo;
+    const { animations, style } = spec;
+    spec = { ...normalizeSpec({ ...spec, layout } as never, { ...slide.brief, ...(slide.brief.locked ? {} : { layout }) }, { index, mood: project.mood, video }), animations, style };
   }
   await patchSlideSpec(id, index, spec);
   return NextResponse.json(await getProject(id));

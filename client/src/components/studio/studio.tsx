@@ -10,6 +10,10 @@ import { api, type LlmStatus, type Registry } from "@/lib/api";
 import { useStudio } from "@/hooks/use-studio";
 import type { ProjectSummary } from "@backend/lib/types";
 import type { StartOptions } from "@backend/lib/start-options";
+import type { FilmKind } from "@backend/lib/film/types";
+import { KindSwitch, filmKindOf, makeKindOf, type MakeKind } from "@/components/shell/make-kind";
+import type { AiChoices } from "@/lib/films-api";
+import { AiStart } from "./ai-start";
 import { SLOT_CATEGORY } from "@backend/runtime/types";
 import { LibraryPanel, type LibraryCategory } from "./library-panel";
 import { PreviewPanel } from "./preview-panel";
@@ -54,6 +58,10 @@ export function Studio({
   onOpenVideos,
   onOpenBin,
   onOpenTemplates,
+  kind = "slides",
+  onKindChange,
+  onStartAi,
+  onOpenAi,
 }: {
   /** side panel open on arrival (the home page's "Explore the library" opens the library) */
   initialPanel?: PanelId | null;
@@ -74,6 +82,13 @@ export function Studio({
   onOpenBin?: () => void;
   /** the rail's Templates goes to /templates */
   onOpenTemplates?: () => void;
+  /** what the start screen makes (Slides · Image · Video), shared with Home's switch and the Videos page */
+  kind?: MakeKind;
+  onKindChange?: (kind: MakeKind) => void;
+  /** plan an AI picture or AI video from the start screen: create it and open its chat */
+  onStartAi?: (kind: FilmKind, idea: string, choices: AiChoices) => Promise<void>;
+  /** open an AI picture set or AI video (the start screen lists them, and so does the Videos page) */
+  onOpenAi?: (id: string) => void;
 } = {}) {
   const studio = useStudio();
   const [registry, setRegistry] = useState<Registry | null>(null);
@@ -88,6 +103,8 @@ export function Studio({
   const { resolvedTheme, setTheme } = useTheme();
   // the side panel the tool rail opened (one at a time), the library's open category, and the chat column
   const [panel, setPanel] = useState<PanelId | null>(initialPanel);
+  // "New" → Image or Video: the start screen's box takes the focus
+  const [focusAt, setFocusAt] = useState<number>();
   const [libraryCategory, setLibraryCategory] = useState<LibraryCategory>(null);
   const [chatOpen, setChatOpenState] = useState(initialChatOpen);
   const setChatOpen = (open: boolean) => {
@@ -182,6 +199,7 @@ export function Studio({
       }
       if (e.altKey && e.code === "KeyN") {
         e.preventDefault();
+        onKindChange?.("slides");
         studio.openProject(null);
         return;
       }
@@ -208,8 +226,20 @@ export function Studio({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [studio, project, panel]);
+  }, [studio, project, panel, onKindChange]);
 
+  /** a new slide video: the start screen, on Slides */
+  const newSlides = () => {
+    onKindChange?.("slides");
+    studio.openProject(null);
+  };
+  /** back to Home: on Slides when leaving a slide video, else on what the start screen shows */
+  const goHome =
+    onHome &&
+    (() => {
+      if (project) onKindChange?.("slides");
+      onHome();
+    });
   const openLibrary = (category: LibraryCategory) => {
     setLibraryCategory(category);
     setPanel("library");
@@ -226,6 +256,7 @@ export function Studio({
           currentSpec={currentSpec}
           currentIndex={studio.previewIndex}
           onApply={studio.applyComponent}
+          onRemove={studio.removeComponent}
           onApplyCard={studio.applyCard}
           category={libraryCategory}
           onCategoryChange={setLibraryCategory}
@@ -291,8 +322,8 @@ export function Studio({
                 <Keyboard /> Keyboard shortcuts <DropdownMenuShortcut>?</DropdownMenuShortcut>
               </DropdownMenuItem>
               {(onHome || onSignOut) && <DropdownMenuSeparator />}
-              {onHome && (
-                <DropdownMenuItem onSelect={onHome}>
+              {goHome && (
+                <DropdownMenuItem onSelect={goHome}>
                   <House /> Back to home
                 </DropdownMenuItem>
               )}
@@ -309,21 +340,32 @@ export function Studio({
   // The start screen (no video open) is a page of the app: Home's rail and Home's page style, so starting a video
   // doesn't feel like leaving for another site. Once a video is started or opened, the editor takes over the screen.
   const startScreen = !!session && !!onHome && !!onSignOut && !started && !studio.loading;
+  // Slides · Image · Video on the start screen (signed in, and the app can make pictures and AI videos)
+  const ai = startScreen && onKindChange && onStartAi && onOpenAi ? { onKindChange, onStartAi, onOpenAi } : null;
+  const aiKind = ai && kind !== "slides" ? filmKindOf(kind) : null;
+  const switcher = ai ? <KindSwitch value={kind} onChange={ai.onKindChange} /> : undefined;
   const railActions: HomeRailActions = {
     onOpenProject: (id) => studio.openProject(id),
     onStart: ({ prompt, options }) => void studio.start(prompt, options),
     onSearchLibrary: (q) => onOpenLibrary?.(q),
-    onNewVideo: () => studio.openProject(null),
+    onNewVideo: newSlides,
     onOpenVideos: () => onOpenVideos?.(),
     onOpenBin: () => onOpenBin?.(),
     onOpenTemplates: () => onOpenTemplates?.(),
+    // "New" → Image or Video: stay here, on that kind, ready to type
+    onNewAi: ai
+      ? (k) => {
+          ai.onKindChange(makeKindOf(k));
+          setFocusAt(Date.now());
+        }
+      : undefined,
   };
 
   return (
     <div className="flex h-dvh flex-col">
       <header className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b px-3", startScreen && "md:hidden")}>
         <button
-          onClick={onHome ?? (() => studio.openProject(null))}
+          onClick={goHome ?? (() => studio.openProject(null))}
           className="flex items-center gap-2 rounded-md px-1 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
           aria-label="Prompt Motion: back to Home"
           title="Back to Home"
@@ -383,7 +425,7 @@ export function Studio({
               </DropdownMenuItem>
             ))}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => studio.openProject(null)}>
+            <DropdownMenuItem onSelect={newSlides}>
               <Plus /> New video <DropdownMenuShortcut>Alt N</DropdownMenuShortcut>
             </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setPaletteOpen(true)}>
@@ -397,9 +439,9 @@ export function Studio({
 
       <div className="relative flex min-h-0 flex-1">
         {startScreen ? (
-          <HomeRail page="studio" session={session!} actions={railActions} onHome={onHome!} onStudio={() => studio.openProject(null)} onSignOut={onSignOut!} />
+          <HomeRail page="studio" session={session!} actions={railActions} onHome={goHome!} onStudio={() => studio.openProject(null)} onSignOut={onSignOut!} />
         ) : (
-          <ToolRail active={shownPanel} onPick={setPanel} hasProject={!!project} hasSlide={!!currentSpec} onNew={() => studio.openProject(null)} onHome={onHome} />
+          <ToolRail active={shownPanel} onPick={setPanel} hasProject={!!project} hasSlide={!!currentSpec} onNew={newSlides} onHome={goHome} />
         )}
         {!startScreen && shownPanel && (
           <PanelShell title={panelView[shownPanel].title} subtitle={panelView[shownPanel].subtitle} onClose={() => setPanel(null)}>
@@ -407,7 +449,20 @@ export function Studio({
           </PanelShell>
         )}
         <main className="min-w-0 flex-1 overflow-hidden">
-          {studio.loading ? <div className="pm-shimmer h-full" /> : <PreviewPanel studio={studio} registry={registry} recent={recent} onOpenPanel={setPanel} startTools={startScreen ? <div className="flex items-center gap-2">{tools}</div> : undefined} />}
+          {studio.loading ? (
+            <div className="pm-shimmer h-full" />
+          ) : ai && aiKind ? (
+            <AiStart kind={aiKind} switcher={switcher} tools={<div className="flex items-center gap-2">{tools}</div>} focusAt={focusAt} onStart={ai.onStartAi} onOpen={ai.onOpenAi} />
+          ) : (
+            <PreviewPanel
+              studio={studio}
+              registry={registry}
+              recent={recent}
+              onOpenPanel={setPanel}
+              startTools={startScreen ? <div className="flex items-center gap-2">{tools}</div> : undefined}
+              startSwitch={switcher}
+            />
+          )}
         </main>
         {started &&
           (chatOpen ? (

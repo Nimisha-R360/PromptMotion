@@ -1,6 +1,7 @@
 import "server-only";
 import { addMessage, deleteSlideAt, getProject, insertSlideAfter, moveSlideTo, patchSlideSpec, replaceSlides, saveSlideSpec, setSlideStatus, updateProject, updateSlideBrief } from "@backend/lib/data/projects";
 import { generateOutline, KEEP_RE, themeFromFeedback } from "@agents/designer";
+import { putComponent } from "@agents/designer/library";
 import { DESIGNER_SYSTEM, slotsFor } from "@agents/designer/schema";
 import { isWarm, type LlmPhase } from "@agents/llm";
 import { getComponent } from "@backend/runtime/registry";
@@ -415,9 +416,9 @@ export async function applyComponent(projectId: string, index: number, component
   // a chart needs a chart slide: a slide with numbers becomes one
   const toChart = slot === "chart" && spec.layout !== "chart" && !!spec.stats?.length;
   r.status("applying", `Applying ${meta.name} (${meta.framework}) to slide ${index + 1}…`);
-  // a remocn scene is the whole slide: it needs the showcase layout; a chart on a slide with numbers makes it a chart slide
-  const layout = slot === "scene" ? "showcase" : toChart ? "chart" : spec.layout;
-  await patchSlideSpec(projectId, index, { ...spec, layout, animations: { ...spec.animations, [slot]: componentId } });
+  // a remocn scene is the whole slide (showcase layout); a chart on a slide with numbers makes it a chart slide;
+  // the slide remembers what the component replaced, so it can be removed again in the studio
+  await patchSlideSpec(projectId, index, putComponent(spec, slot, componentId, toChart ? "chart" : undefined));
   await setSlideStatus(projectId, index, "review");
   await updateProject(projectId, { currentIndex: index });
   await reviewCard(projectId, index, `Applied ${meta.name} to the ${slot} of slide ${index + 1}${toChart ? " (it is now a chart slide)" : ""}.`);

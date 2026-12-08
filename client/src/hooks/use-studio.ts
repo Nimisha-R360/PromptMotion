@@ -373,6 +373,21 @@ export function useStudio() {
     [project, previewIndex],
   );
 
+  /** Take a library component off the current slide: the effect (and for a scene, the layout) it replaced comes back. */
+  const removeComponent = useCallback(
+    async (componentId: string, name?: string) => {
+      if (!project?.slides[previewIndex]?.spec) return;
+      try {
+        setProject(await api.patchSlide(project.id, previewIndex, { removeComponent: componentId }));
+        setScope("slide");
+        toast.success(`Removed ${name ?? "it"} from slide ${previewIndex + 1}`);
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project, previewIndex],
+  );
+
   /** Library → Cards: draw an Onda card on the current slide (null removes it). No model call. */
   const applyCard = useCallback(
     async (card: string | null, name?: string) => {
@@ -669,6 +684,7 @@ export function useStudio() {
     setMediaModel,
     send,
     applyComponent,
+    removeComponent,
     applyCard,
     makeVoiceover,
     setVoiceover,

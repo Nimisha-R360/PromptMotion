@@ -55,7 +55,7 @@ export const TEMPLATES: Template[] = [
     guide:
       "A lesson: open with a question or hook, explain the key ideas one per slide in a logical order, include a simple example or analogy, end with a short recap. Use correct facts.",
     structure: ["hero", "title-bullets", "cards", "timeline", "title-bullets", "closing"],
-    placeholder: "e.g. Explain the atomic model for 9th graders",
+    placeholder: "e.g. How to set up our app in 4 easy steps, for new customers",
   },
   {
     id: "explainer",
@@ -66,7 +66,7 @@ export const TEMPLATES: Template[] = [
     audience: "General public",
     guide: "An explainer: what it is, why it matters, how it works step by step, a real-world example, one clear takeaway.",
     structure: ["hero", "title-bullets", "timeline", "cards", "closing"],
-    placeholder: "e.g. How does a credit score work?",
+    placeholder: "e.g. How our rewards program works, in plain words",
   },
   {
     id: "launch",
@@ -89,7 +89,7 @@ export const TEMPLATES: Template[] = [
     guide:
       "A social media reel: a scroll-stopping hook on slide 1, one idea per slide, very few words (max 6 per bullet), end with a call to action such as follow or share.",
     structure: ["hero", "big-number", "title-bullets", "closing"],
-    placeholder: "e.g. 3 quick tips to sleep better tonight",
+    placeholder: "e.g. Weekend sale: 30% off everything, code WEEKEND30",
   },
   {
     id: "report",
@@ -100,7 +100,7 @@ export const TEMPLATES: Template[] = [
     audience: "Professionals",
     guide: "A report: the headline result, key metrics, the trend over time, highlights, challenges, next steps. Use the exact numbers given.",
     structure: ["hero", "stats", "chart", "cards", "title-bullets", "closing"],
-    placeholder: "e.g. Q3 review: revenue $4.2M (+38%), 1,200 new customers, churn 2.1%",
+    placeholder: "e.g. Campaign results: reach 1.2M, clicks up 45%, cost per lead down 18%",
   },
 ];
 

@@ -22,7 +22,7 @@ const isAbort = (e: unknown) => (e as Error)?.name === "AbortError";
  * fetch that turns a refused / dropped connection into a readable ApiError (aborts pass through untouched). Carries the
  * signed-in user's session, so the server knows whose projects and usage it is.
  */
-async function request(input: string, init?: RequestInit): Promise<Response> {
+export async function request(input: string, init?: RequestInit): Promise<Response> {
   const token = authToken();
   const headers = new Headers(init?.headers);
   if (token && !headers.has("authorization")) headers.set("authorization", `Bearer ${token}`);
@@ -34,7 +34,7 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
   }
 }
 
-async function json<T>(res: Response): Promise<T> {
+export async function json<T>(res: Response): Promise<T> {
   if (res.ok) return (res.status === 204 ? undefined : await res.json()) as T;
   const body = (await res.json().catch(() => null)) as { error?: { code: string; message: string } } | null;
   // the Vite dev proxy answers an empty 502 when the backend isn't running
@@ -208,7 +208,8 @@ export const api = {
   },
   /** take the background video off a slide */
   removeBackdrop: (id: string, index: number) => request(`/api/projects/${id}/slides/${index}/backdrop`, { method: "DELETE" }).then(json<Project>),
-  patchSlide: (id: string, index: number, body: { text?: SlideTextPatch; animations?: Record<string, string>; layout?: string; duration?: number; style?: string; card?: string | null }) =>
+  /** `removeComponent`: take a library component off the slide (what it replaced comes back) */
+  patchSlide: (id: string, index: number, body: { text?: SlideTextPatch; animations?: Record<string, string>; removeComponent?: string; layout?: string; duration?: number; style?: string; card?: string | null }) =>
     request(`/api/projects/${id}/slides/${index}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).then(json<Project>),
   /** timeline edits: reorder a slide (`to`: new 0-based position), duplicate it, remove it (answers a `restoreToken`), put a removed slide back, or add a new (not yet designed) slide after `after` */
   timeline: (

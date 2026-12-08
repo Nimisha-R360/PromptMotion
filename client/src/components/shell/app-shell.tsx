@@ -8,7 +8,8 @@ import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import { HomeRail, type HomeRailActions } from "./home-rail";
 
-export type ShellPage = "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters";
+/** films: one AI picture set or AI video, open (it belongs to Home: AI work is listed on Home and the Videos page) */
+export type ShellPage = "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters" | "films";
 
 const NAV: { id: ShellPage; label: string; icon: LucideIcon; hint: string }[] = [
   { id: "home", label: "Home", icon: House, hint: "Overview" },
@@ -99,7 +100,7 @@ function SidebarBody({ page, session, onNavigate, onSignOut }: Omit<ShellProps, 
       <nav aria-label="Main" className="flex flex-col gap-0.5 px-2.5 pt-2">
         <p className="px-2.5 pb-1.5 text-[10px] font-semibold tracking-[0.14em] text-muted-foreground/70 uppercase">Workspace</p>
         {NAV.map(({ id, label, icon: Icon, hint }) => {
-          const active = page === id;
+          const active = page === id || (id === "home" && page === "films");
           return (
             <button
               key={id}

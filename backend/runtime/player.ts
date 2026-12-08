@@ -61,7 +61,10 @@ export class Player {
   private last = 0;
   private stage!: HTMLElement;
   private overlay!: HTMLElement;
-  private ui!: { root: HTMLElement; play: HTMLButtonElement; time: HTMLElement; fill: HTMLElement; bar: HTMLElement; label: HTMLElement; loop: HTMLButtonElement };
+  /** the control bar (none in recording mode) */
+  private ui?: { root: HTMLElement; play: HTMLButtonElement; time: HTMLElement; fill: HTMLElement; bar: HTMLElement; label: HTMLElement; loop: HTMLButtonElement };
+  /** recording mode (MP4 export): no controls, a fixed landscape stage, moved only by seek() from the recorder */
+  readonly record: boolean;
   private hideTimer = 0;
   private lastPost = 0;
   // voiceover: plays when the video plays and the viewer hasn't muted it; the browser may block sound until a click
@@ -74,6 +77,7 @@ export class Player {
 
   constructor(private spec: VideoSpec, private mount: HTMLElement) {
     this.loop = spec.loop ?? false;
+    this.record = !!spec.record;
     this.build();
   }
 
@@ -82,8 +86,9 @@ export class Player {
 
     // Portrait screens (phones, portrait tablets / app webviews) get a 1080×1920 stage with stacked layouts.
     // Decided before the scenes are built because engines measure/split text against the final layout.
-    this.portrait = isPortraitViewport();
+    this.portrait = !this.record && isPortraitViewport();
     document.body.classList.toggle("pm-portrait", this.portrait);
+    document.body.classList.toggle("pm-record", this.record);
 
     const viewport = h("div", "pm-viewport");
     this.stage = h("div", "pm-stage");
@@ -122,13 +127,20 @@ export class Player {
       this.t = this.loopStart;
     }
 
-    this.buildUI();
+    if (this.record) {
+      if (this.hasVoice && this.captionsOn) this.captionLine();
+    } else this.buildUI();
     if (this.spec.badge) {
       const b = h("div", "pm-badge-corner", this.spec.badge);
       this.stage.appendChild(b);
     }
     this.fit();
     window.addEventListener("resize", () => this.fit());
+    if (this.record) {
+      // the recorder moves the video, one picture at a time
+      this.render();
+      return;
+    }
     try {
       const resume = sessionStorage.getItem(RESUME_KEY);
       if (resume != null) {
@@ -148,7 +160,7 @@ export class Player {
   }
 
   private fit() {
-    if (isPortraitViewport() !== this.portrait) {
+    if (!this.record && isPortraitViewport() !== this.portrait) {
       // device rotated: rebuild for the other orientation, resuming at the same time
       try {
         sessionStorage.setItem(RESUME_KEY, String(this.t));
@@ -254,8 +266,8 @@ export class Player {
         this.toggle();
       } else if (e.key === "ArrowRight") this.seek(this.t + 2);
       else if (e.key === "ArrowLeft") this.seek(this.t - 2);
-      else if (e.key === "f") this.ui.root.querySelectorAll("button")[4]?.dispatchEvent(new MouseEvent("click"));
-      else if (e.key === "l") this.ui.loop.click();
+      else if (e.key === "f") this.ui?.root.querySelectorAll("button")[4]?.dispatchEvent(new MouseEvent("click"));
+      else if (e.key === "l") this.ui?.loop.click();
       else if (e.key === "Home") this.seek(0);
     });
   }
@@ -294,10 +306,7 @@ export class Player {
     unmute.innerHTML = `${ICON.muted}<span>Click for sound</span>`;
     unmute.onclick = () => sound.click();
     document.body.appendChild(unmute);
-    const line = h("div", "pm-captions");
-    line.setAttribute("aria-live", "off");
-    this.stage.appendChild(line);
-    this.caption = { el: line, key: "", words: [] };
+    this.captionLine();
     this.voiceUi = { sound, cc, unmute };
     // a hidden tab stops the clock: stop the voice with it (the next frame puts it back in sync)
     document.addEventListener("visibilitychange", () => {
@@ -305,6 +314,14 @@ export class Player {
     });
     this.paintVoiceUi();
     return [sound, cc];
+  }
+
+  /** the line on the stage that shows the sentence being spoken */
+  private captionLine() {
+    const line = h("div", "pm-captions");
+    line.setAttribute("aria-live", "off");
+    this.stage.appendChild(line);
+    this.caption = { el: line, key: "", words: [] };
   }
 
   private paintVoiceUi() {
@@ -390,6 +407,8 @@ export class Player {
   }
 
   play() {
+    // recording mode never runs on its own (the recorder takes each picture)
+    if (this.record) return;
     if (this.t >= this.total - 0.01) this.t = this.loopStart;
     // a click on play is what the browser needed: the voiceover may now make sound
     if (this.blocked && navigator.userActivation?.isActive) {
@@ -399,14 +418,14 @@ export class Player {
     this.playing = true;
     this.last = performance.now();
     document.body.classList.add("pm-playing");
-    this.ui.play.innerHTML = ICON.pause;
+    if (this.ui) this.ui.play.innerHTML = ICON.pause;
     this.syncVoice();
     this.postState();
   }
   pause() {
     this.playing = false;
     document.body.classList.remove("pm-playing");
-    this.ui.play.innerHTML = ICON.play;
+    if (this.ui) this.ui.play.innerHTML = ICON.play;
     document.body.classList.add("pm-ui-on");
     this.syncVoice();
     this.postState();

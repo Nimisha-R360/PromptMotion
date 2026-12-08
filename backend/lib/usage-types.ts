@@ -1,7 +1,7 @@
 /** Model usage shapes shared by the agents (agents/usage.ts), the API and the studio. */
 
 /** What a model call was for. */
-export type UsagePurpose = "director" | "outline" | "design" | "narration" | "memory" | "key-check" | "other";
+export type UsagePurpose = "director" | "outline" | "design" | "narration" | "film" | "memory" | "key-check" | "other";
 
 /** One prompt's usage (every model call it made), saved on the reply as `meta.usage`. */
 export interface PromptUsage {

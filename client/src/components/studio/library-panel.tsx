@@ -10,6 +10,7 @@ import type { Registry } from "@/lib/api";
 import type { ComponentMeta } from "@backend/runtime/registry";
 import type { Category, Framework, SlideSpec } from "@backend/runtime/types";
 import { CATEGORY_SLOT } from "@backend/runtime/demo";
+import { isOnSlide } from "@backend/runtime/layouts";
 import { RemocnBrowser } from "./remocn-browser";
 
 const CATEGORY_LABEL: Record<Category, string> = {
@@ -53,6 +54,8 @@ interface Props {
   currentSpec: SlideSpec | null;
   currentIndex: number;
   onApply: (slot: string, id: string, layout?: string) => void;
+  /** take a component off the current slide: what it replaced comes back */
+  onRemove: (id: string, name?: string) => void;
   /** Onda card on the current slide (null removes it) */
   onApplyCard: (id: string | null, name?: string) => void;
   /** the open category (the Slide panel's "Change" opens one) */
@@ -61,7 +64,7 @@ interface Props {
 }
 
 /** Rail → Library: categories first, then the effects in one; search looks through all of them. */
-export function LibraryPanel({ registry, theme, currentSpec, currentIndex, onApply, onApplyCard, category, onCategoryChange }: Props) {
+export function LibraryPanel({ registry, theme, currentSpec, currentIndex, onApply, onRemove, onApplyCard, category, onCategoryChange }: Props) {
   const [query, setQuery] = useState("");
   const [fw, setFw] = useState<Framework | "all">("all");
   const [selected, setSelected] = useState<ComponentMeta | null>(null);
@@ -157,7 +160,7 @@ export function LibraryPanel({ registry, theme, currentSpec, currentIndex, onApp
       {remocnView ? (
         <div className="flex min-h-0 flex-1 flex-col">
           {registry ? (
-            <RemocnBrowser components={remocn} query={query} currentSpec={currentSpec} currentIndex={currentIndex} onApply={onApply} onPreview={setSelected} />
+            <RemocnBrowser components={remocn} query={query} currentSpec={currentSpec} currentIndex={currentIndex} onApply={onApply} onRemove={onRemove} onPreview={setSelected} />
           ) : (
             <div className="flex flex-col gap-2 p-3">
               {Array.from({ length: 4 }).map((_, i) => (
@@ -236,7 +239,7 @@ export function LibraryPanel({ registry, theme, currentSpec, currentIndex, onApp
         </div>
       )}
 
-      <ComponentDialog comp={selected} theme={theme} onClose={() => setSelected(null)} currentSpec={currentSpec} currentIndex={currentIndex} onApply={onApply} onApplyCard={onApplyCard} />
+      <ComponentDialog comp={selected} theme={theme} onClose={() => setSelected(null)} currentSpec={currentSpec} currentIndex={currentIndex} onApply={onApply} onRemove={onRemove} onApplyCard={onApplyCard} />
     </div>
   );
 }
@@ -297,6 +300,7 @@ function ComponentDialog({
   currentSpec,
   currentIndex,
   onApply,
+  onRemove,
   onApplyCard,
 }: {
   comp: ComponentMeta | null;
@@ -305,6 +309,7 @@ function ComponentDialog({
   currentSpec: SlideSpec | null;
   currentIndex: number;
   onApply: (slot: string, id: string, layout?: string) => void;
+  onRemove: (id: string, name?: string) => void;
   onApplyCard: (id: string | null, name?: string) => void;
 }) {
   // a chart is drawn on chart slides: a slide with numbers switches to the chart layout, one without can't take it
@@ -314,6 +319,7 @@ function ComponentDialog({
   const slot = comp && comp.category !== "card" ? CATEGORY_SLOT[comp.category] : null;
   // a card isn't an animation slot: the slide either shows this card, another card, or none
   const current = currentSpec ? (isCard ? (currentSpec.card ?? null) : slot ? currentSpec.animations[slot] : null) : null;
+  const onSlide = !!comp && !!currentSpec && (isCard ? current === comp.id : !!slot && isOnSlide(currentSpec, slot, comp.id));
   const currentName = isCard && current ? `the ${current.split(".").pop()!.replace(/-/g, " ")}` : current;
   return (
     <Dialog open={!!comp} onOpenChange={(o) => !o && onClose()}>
@@ -359,16 +365,19 @@ function ComponentDialog({
                       ? `Slide ${currentIndex + 1} has no numbers to chart. Pick a slide with numbers, or ask the AI for a chart slide.`
                       : chartSwitch
                         ? `Slide ${currentIndex + 1} becomes a chart slide: its numbers are drawn with this chart.`
-                        : current === comp.id
-                          ? `Already used for “${slot}” on slide ${currentIndex + 1}.`
-                          : `Slide ${currentIndex + 1} “${slot}” currently uses ${current}.`}
+                        : onSlide
+                          ? `On slide ${currentIndex + 1} now. Remove it and the slide goes back to what it had before.`
+                          : slot === "scene" && currentSpec.layout !== "showcase"
+                            ? `The scene fills slide ${currentIndex + 1}. You can remove it again later.`
+                            : `Slide ${currentIndex + 1} “${slot}” currently uses ${current}.`}
               </p>
               <div className="flex gap-2">
-                {isCard && currentSpec && current === comp.id && (
+                {onSlide && (
                   <Button
                     variant="outline"
                     onClick={() => {
-                      onApplyCard(null);
+                      if (isCard) onApplyCard(null);
+                      else onRemove(comp.id, comp.name);
                       onClose();
                     }}
                   >
@@ -376,7 +385,7 @@ function ComponentDialog({
                   </Button>
                 )}
                 <Button
-                  disabled={!currentSpec || noNumbers || (current === comp.id && !chartSwitch)}
+                  disabled={!currentSpec || noNumbers || onSlide}
                   onClick={() => {
                     if (isCard) onApplyCard(comp.id, comp.name);
                     else onApply(slot!, comp.id, chartSwitch ? "chart" : undefined);

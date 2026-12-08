@@ -32,6 +32,8 @@ import { PanelShell } from "@/components/studio/tool-rail";
 import { api, type Registry } from "@/lib/api";
 import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
+import type { FilmKind } from "@backend/lib/film/types";
+import { NewChooser, filmKindOf } from "./make-kind";
 import { TEMPLATES, type StartOptions, type TemplateId } from "@backend/lib/start-options";
 import type { Category } from "@backend/runtime/types";
 
@@ -40,6 +42,7 @@ export interface HomeRailActions {
   onOpenProject: (id: string) => void;
   onStart: (start: { prompt: string; options?: StartOptions }) => void;
   onSearchLibrary: (query: string) => void;
+  /** a new slide video (the studio's start screen) */
   onNewVideo: () => void;
   onOpenVideos: () => void;
   /** open the Bin page (deleted videos, kept 30 days) */
@@ -48,6 +51,8 @@ export interface HomeRailActions {
   onOpenTemplates: () => void;
   /** open the Characters page (reusable characters); without it the rail has no Characters button */
   onOpenCharacters?: () => void;
+  /** a new AI picture or AI video; when given, "New" first asks which of the three to make (slides, image, video) */
+  onNewAi?: (kind: FilmKind) => void;
 }
 
 type HomePanel = "library" | "templates";
@@ -68,7 +73,8 @@ const RAIL_BUTTON =
 
 /**
  * The left side nav of Home, Videos and Library, built like the video studio's: icon buttons with a label, each opening
- * a panel beside the rail (one at a time, Esc closes it); Home, Videos and Video studio navigate, New starts a video.
+ * a panel beside the rail (one at a time, Esc closes it); Home, Videos and Video studio navigate, New asks what to make
+ * (slides, an image or a video). AI pictures and videos have no page of their own: they're on Home and the Videos page.
  */
 export function HomeRail({
   page,
@@ -78,8 +84,8 @@ export function HomeRail({
   onStudio,
   onSignOut,
 }: {
-  /** the page the rail sits beside: Home, Videos, Library, or the Studio's start screen */
-  page: "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters";
+  /** the page the rail sits beside: Home, Videos, Library, an open AI picture set or AI video (part of Home), or the Studio's start screen */
+  page: "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters" | "films";
   session: Session;
   actions: HomeRailActions;
   onHome: () => void;
@@ -103,6 +109,12 @@ export function HomeRail({
   };
   const { resolvedTheme, setTheme } = useTheme();
   const dark = resolvedTheme === "dark";
+  // "New": slides, an image or a video?
+  const [choosing, setChoosing] = useState(false);
+  const onNewAi = actions.onNewAi;
+  const startNew = () => (onNewAi ? setChoosing(true) : actions.onNewVideo());
+  // an open AI picture set or film belongs to Home
+  const atHome = (page === "home" || page === "films") && !panel;
 
   useEffect(() => {
     if (!panel) return;
@@ -124,11 +136,11 @@ export function HomeRail({
         </span>
         <button
           type="button"
-          aria-current={page === "home" && !panel ? "page" : undefined}
+          aria-current={atHome ? "page" : undefined}
           onClick={() => (page === "home" ? setPanelState(null) : onHome())}
-          className={cn(RAIL_BUTTON, page === "home" && !panel && "bg-accent font-medium text-foreground")}
+          className={cn(RAIL_BUTTON, atHome && "bg-accent font-medium text-foreground")}
         >
-          <House className={cn("size-5", page === "home" && !panel && "text-primary")} />
+          <House className={cn("size-5", atHome && "text-primary")} />
           Home
         </button>
         {ITEMS.filter(({ id }) => id !== "characters" || actions.onOpenCharacters).map(({ id, label, icon: Icon }) => {
@@ -169,7 +181,7 @@ export function HomeRail({
         </button>
 
         <div className="mt-auto flex flex-col items-center gap-2">
-          <button type="button" onClick={actions.onNewVideo} className={RAIL_BUTTON} title="New video">
+          <button type="button" onClick={startNew} className={RAIL_BUTTON} title="New: slides, an image or a video">
             <Plus className="size-5" />
             New
           </button>
@@ -206,6 +218,7 @@ export function HomeRail({
         </div>
       </nav>
 
+      {onNewAi && <NewChooser open={choosing} onOpenChange={setChoosing} onPick={(k) => (k === "slides" ? actions.onNewVideo() : onNewAi(filmKindOf(k)))} />}
       {panel && (
         <div className="hidden md:flex">
           <PanelShell title={view[panel].title} subtitle={view[panel].subtitle} onClose={() => setPanel(null)}>

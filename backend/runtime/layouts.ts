@@ -1,4 +1,4 @@
-import { LAYOUTS, type Layout, type Slot } from "./types";
+import { LAYOUTS, type Layout, type SlideSpec, type Slot } from "./types";
 
 /** Layouts sharing the same content shape — the designer may switch within a group freely. */
 export type Group = "text" | "list" | "data" | "items" | "quote" | "showcase";
@@ -29,3 +29,6 @@ export function slotsFor(layout: Layout): Slot[] {
   slots.push("background", "decor", "transition");
   return slots;
 }
+
+/** Is this component visible on the slide? (A slide can still carry an effect for a slot its layout doesn't have.) */
+export const isOnSlide = (spec: Pick<SlideSpec, "layout" | "animations">, slot: Slot, id: string) => spec.animations[slot] === id && slotsFor(spec.layout).includes(slot);

@@ -1,7 +1,8 @@
 // Bundles runtime/index.ts (+ anime.js, Motion, GSAP, Remotion primitives) into one IIFE
 // that the composer inlines into every exported standalone HTML page.
 // Also bundles the Onda add-on (React + Remotion + the Onda cards in runtime/onda) into runtime-dist/pm-onda.js,
-// which the composer inlines only into pages whose slides use a card.
+// which the composer inlines only into pages whose slides use a card, and what recording mode adds to a page
+// (runtime/record-page.ts: the frame clock and the frame-by-frame video decoder) into runtime-dist/pm-record.js.
 import { build } from "esbuild";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,12 +57,26 @@ const onda = {
   logLevel: "warning",
 };
 
+// Recording mode (runtime/record-page.ts): inlined first, only into pages made for the MP4 export.
+const record = {
+  entryPoints: [path.join(root, "runtime/record-page.ts")],
+  bundle: true,
+  minify: true,
+  format: "iife",
+  target: ["es2020"],
+  outfile: path.join(root, "runtime-dist/pm-record.js"),
+  banner: { js: "/*! Prompt Motion recording mode · mediabunny (c) Vanilagy, MPL-2.0 */" },
+  legalComments: "none",
+  metafile: true,
+  logLevel: "warning",
+};
+
 if (watch) {
   const { context } = await import("esbuild");
-  for (const o of [opts, onda]) await (await context(o)).watch();
+  for (const o of [opts, onda, record]) await (await context(o)).watch();
   console.log("[runtime] watching…");
 } else {
-  for (const o of [opts, onda]) {
+  for (const o of [opts, onda, record]) {
     const res = await build(o);
     const out = Object.values(res.metafile.outputs)[0];
     console.log(`[runtime] built ${path.relative(root, o.outfile)} (${(out.bytes / 1024).toFixed(0)} KB)`);

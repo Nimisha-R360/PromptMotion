@@ -1,12 +1,12 @@
 import { useMemo, useState } from "react";
-import { ImageIcon, Sparkles, Wand2 } from "lucide-react";
+import { ImageIcon, Sparkles, Trash2, Wand2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
 import type { ComponentMeta } from "@backend/runtime/registry";
 import type { Category, SlideSpec } from "@backend/runtime/types";
-import { slotsFor } from "@backend/runtime/layouts";
+import { isOnSlide, slotsFor } from "@backend/runtime/layouts";
 import { CATEGORY_SLOT, type SlotCategory } from "@backend/runtime/demo";
 
 /**
@@ -56,10 +56,12 @@ interface Props {
   currentSpec: SlideSpec | null;
   currentIndex: number;
   onApply: (slot: string, id: string) => void;
+  /** take a component off the slide in view */
+  onRemove: (id: string, name?: string) => void;
   onPreview: (c: ComponentMeta) => void;
 }
 
-export function RemocnBrowser({ components, query, currentSpec, currentIndex, onApply, onPreview }: Props) {
+export function RemocnBrowser({ components, query, currentSpec, currentIndex, onApply, onRemove, onPreview }: Props) {
   const [kind, setKind] = useState<Category | "media" | null>(null);
   const [topic, setTopic] = useState<string | null>(null);
   const [limit, setLimit] = useState(PAGE);
@@ -85,12 +87,16 @@ export function RemocnBrowser({ components, query, currentSpec, currentIndex, on
     return m;
   }, [components]);
 
+  const onSlide = (c: ComponentMeta) => !!currentSpec && isOnSlide(currentSpec, CATEGORY_SLOT[c.category as SlotCategory], c.id);
+  // listed above the results: in ~870 components, the one to remove could be many pages down (the user's own picks first)
+  const picked = (c: ComponentMeta) => !!currentSpec?.replaced?.[CATEGORY_SLOT[c.category as SlotCategory]];
+  const used = components.filter(onSlide).sort((a, b) => Number(picked(b)) - Number(picked(a)));
+
   /** why "Use it" can't apply to the slide in view (or null when it can) */
   const blocked = (c: ComponentMeta): string | null => {
     if (!currentSpec) return "Design a slide first, then use components on it.";
     // remocn components never use the Onda "card" category (it has no animation slot)
     const slot = CATEGORY_SLOT[c.category as SlotCategory];
-    if (currentSpec.animations[slot] === c.id) return `Already on slide ${currentIndex + 1}.`;
     if (slot !== "scene" && !slotsFor(currentSpec.layout).includes(slot)) return `A ${currentSpec.layout} slide has no ${slot} slot.`;
     return null;
   };
@@ -134,6 +140,24 @@ export function RemocnBrowser({ components, query, currentSpec, currentIndex, on
             {results.length} component{results.length === 1 ? "" : "s"}
             {currentSpec ? ` · “Use it” puts it on slide ${currentIndex + 1}` : " · design a slide to use them"}
           </p>
+          {used.length > 0 && (
+            <section aria-label={`remocn on slide ${currentIndex + 1}`} className="flex flex-col gap-1 rounded-lg border border-remocn/50 bg-remocn/10 p-2">
+              <h3 className="px-1 text-[11px] font-medium">On slide {currentIndex + 1}</h3>
+              {used.map((c) => (
+                <div key={c.id} className="flex items-center gap-1.5 pl-1">
+                  <button onClick={() => onPreview(c)} className="min-w-0 truncate rounded text-left text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none" title={`Preview ${c.name}`}>
+                    {c.name}
+                  </button>
+                  <Badge variant="outline" className="h-4 shrink-0 px-1 text-[9px]">
+                    {KIND_BADGE[c.category] ?? c.category}
+                  </Badge>
+                  <Button size="sm" variant="ghost" className="ml-auto h-7 text-[11px]" onClick={() => onRemove(c.id, c.name)} aria-label={`Remove ${c.name} from slide ${currentIndex + 1}`}>
+                    <Trash2 className="size-3" /> Remove
+                  </Button>
+                </div>
+              ))}
+            </section>
+          )}
           {!results.length && <p className="px-2 py-8 text-center text-xs text-muted-foreground">No remocn components match{query ? ` “${query}”` : ""}.</p>}
           <ul className="grid grid-cols-1 gap-2 @[300px]:grid-cols-2">
             {results.slice(0, limit).map((c) => {
@@ -162,9 +186,15 @@ export function RemocnBrowser({ components, query, currentSpec, currentIndex, on
                     <p className="line-clamp-2 text-[10.5px] leading-snug text-muted-foreground" title={c.description}>
                       {c.description}
                     </p>
-                    <Button size="sm" variant={why ? "outline" : "default"} className="mt-auto h-7 text-[11px]" disabled={!!why} title={why ?? `Use for the ${slot} of slide ${currentIndex + 1}`} onClick={() => onApply(slot, c.id)}>
-                      <Wand2 className="size-3" /> Use it
-                    </Button>
+                    {onSlide(c) ? (
+                      <Button size="sm" variant="outline" className="mt-auto h-7 text-[11px]" title={`Take it off slide ${currentIndex + 1}`} onClick={() => onRemove(c.id, c.name)}>
+                        <Trash2 className="size-3" /> Remove
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant={why ? "outline" : "default"} className="mt-auto h-7 text-[11px]" disabled={!!why} title={why ?? `Use for the ${slot} of slide ${currentIndex + 1}`} onClick={() => onApply(slot, c.id)}>
+                        <Wand2 className="size-3" /> Use it
+                      </Button>
+                    )}
                   </div>
                 </li>
               );

@@ -9,7 +9,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:var(-
 .pm-bg{background:radial-gradient(1400px 900px at 80% 0%, var(--pm-bg2), transparent 70%), var(--pm-bg);overflow:hidden}
 .pm-decor{z-index:1;overflow:hidden}
 .pm-backdrop{position:absolute;inset:0;overflow:hidden;pointer-events:none;background:var(--pm-bg)}
-.pm-backdrop video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.02);transform-origin:50% 50%;will-change:transform}
+.pm-backdrop video,.pm-backdrop .pm-film{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;transform:scale(1.02);transform-origin:50% 50%;will-change:transform}
 .pm-with-backdrop .pm-title,.pm-with-backdrop .pm-sub,.pm-with-backdrop .pm-body,.pm-with-backdrop .pm-kicker{text-shadow:0 2px 28px color-mix(in srgb,var(--pm-bg) 75%,transparent),0 1px 3px color-mix(in srgb,var(--pm-bg) 55%,transparent)}
 .pm-backdrop::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,color-mix(in srgb,var(--pm-bg) 52%,transparent),color-mix(in srgb,var(--pm-bg) 70%,transparent)),radial-gradient(130% 100% at 50% 50%,transparent 35%,color-mix(in srgb,var(--pm-bg) 60%,transparent))}
 .pm-decor svg,.pm-bg svg{position:absolute;inset:0;width:100%;height:100%}
@@ -41,7 +41,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:var(-
 .pm-l-split-image .pm-col{flex:1.1}
 .pm-l-split-image .pm-bullets li{font-size:32px}
 .pm-media{flex:1;margin:0;height:760px;border-radius:36px;overflow:hidden;position:relative;box-shadow:0 40px 120px rgba(0,0,0,.45)}
-.pm-media img,.pm-media video{width:100%;height:100%;object-fit:cover;display:block}
+.pm-media img,.pm-media video,.pm-media .pm-film{width:100%;height:100%;object-fit:cover;display:block}
 .pm-media-empty{background:linear-gradient(140deg,var(--pm-accent),var(--pm-accent2));display:grid;place-items:center}
 .pm-glyph{font-family:var(--pm-display);font-size:420px;font-weight:700;color:rgba(255,255,255,.85);mix-blend-mode:overlay}
 
@@ -242,6 +242,9 @@ body.pm-ui-on .pm-captions,body:not(.pm-playing) .pm-captions{bottom:calc(84px /
 .pm-cap .pm-cap-on{color:#fff}
 .pm-portrait .pm-captions{bottom:150px;max-width:92%}
 .pm-portrait .pm-cap{font-size:44px}
+/* recording (MP4 export): no control bar to make room for, no pointer */
+html body.pm-record .pm-captions{bottom:64px}
+body.pm-record{cursor:none}
 .pm-unmute{position:fixed;top:14px;right:14px;z-index:101;display:none;align-items:center;gap:8px;padding:8px 14px 8px 10px;border-radius:999px;border:1px solid rgba(255,255,255,.2);background:rgba(10,10,14,.8);color:#fff;font:600 13px/1 ui-sans-serif,system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(10px)}
 .pm-unmute.show{display:flex}
 .pm-unmute:focus-visible{outline:2px solid #fff;outline-offset:2px}

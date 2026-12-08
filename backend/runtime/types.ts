@@ -120,6 +120,8 @@ export interface SlideSpec {
   voice?: SlideVoice;
   /** a stock video playing full-screen behind the slide's text */
   backdrop?: Backdrop;
+  /** what library components put on this slide replaced (Remove brings it back): the effect, and the slide's layout */
+  replaced?: Partial<Record<Slot, { id?: string; layout: Layout }>>;
   /** seconds */
   duration: number;
   note?: string;
@@ -180,4 +182,9 @@ export interface VideoSpec {
   editable?: boolean;
   /** studio preview only: project slide index of each entry in `slides` */
   refs?: number[];
+  /**
+   * MP4 export only: recording mode. No controls, a fixed 1920×1080 stage, nothing plays by itself, and time moves
+   * only when the recorder asks for the next picture (`window.PromptMotion.record`, see runtime/record.ts).
+   */
+  record?: boolean;
 }

@@ -42,6 +42,12 @@ import { TEMPLATES, type StartOptions, type TemplateId } from "@backend/lib/star
 import type { ComponentMeta } from "@backend/runtime/registry";
 import { cn } from "@/lib/utils";
 import { reducedMotion, useEntrance } from "@/components/auth/motion";
+import { EXAMPLES } from "@/components/films/film-chat";
+import { KindSwitch, filmKindOf, type MakeKind } from "@/components/shell/make-kind";
+import type { AiChoices } from "@/lib/films-api";
+import type { FilmKind } from "@backend/lib/film/types";
+import { AiOptions, NO_PICKS, aiChoices, aiCost, type AiPicks } from "@/components/films/ai-options";
+import { AiWork } from "./ai-work";
 
 export type HomeDestination = "library" | "studio";
 export interface StartRequest {
@@ -97,16 +103,16 @@ function Filmstrip({ done, total, size = "sm" }: { done: number; total: number; 
 
 const TEMPLATE_ICON: Record<TemplateId, LucideIcon> = { lesson: GraduationCap, explainer: Lightbulb, launch: Rocket, reel: Smartphone, report: ChartColumn };
 
-/** ideas for the quick start: cycled as the placeholder, and picked by "Surprise me" */
+/** ideas for the quick start (marketing): cycled as the placeholder, and picked by "Surprise me" */
 const IDEAS: { text: string; template: TemplateId }[] = [
-  { text: "Explain how solar panels turn sunlight into electricity", template: "explainer" },
-  { text: "Launch video for a smart water bottle that tracks hydration", template: "launch" },
-  { text: "Teach the water cycle to 10-year-olds", template: "lesson" },
-  { text: "Q3 results: revenue up 42%, churn down to 2.1%, 1,200 new customers", template: "report" },
-  { text: "A 30-second reel: 3 tips for better sleep", template: "reel" },
-  { text: "How a credit score works, in plain words", template: "explainer" },
-  { text: "Announce our new dark mode, with a before/after", template: "launch" },
-  { text: "The history of the internet in 5 slides", template: "lesson" },
+  { text: "Launch video for our new app feature, with a before/after", template: "launch" },
+  { text: "Weekend sale: 30% off everything, code WEEKEND30", template: "reel" },
+  { text: "Campaign results: reach 1.2M, clicks up 45%, cost per lead down 18%", template: "report" },
+  { text: "A 30-second reel: 3 tips to get more from our app", template: "reel" },
+  { text: "How our rewards program works, in plain words", template: "explainer" },
+  { text: "Refer a friend: you both get $10 off", template: "reel" },
+  { text: "Customer story: how a café won back its regulars with our app", template: "explainer" },
+  { text: "How to set up our app in 4 easy steps, for new customers", template: "lesson" },
 ];
 
 const ACCEPT = ".pptx,.pdf,.md,.markdown,.txt,.png,.jpg,.jpeg,.webp,.gif,.svg";
@@ -129,12 +135,25 @@ interface Props {
   onOpenProject: (id: string) => void;
   /** start a video in the studio straight from the home page */
   onStart: (start: StartRequest) => void;
+  /** what the page is about: slide videos, AI pictures or AI videos (the switch at the top) */
+  kind: MakeKind;
+  onKindChange: (kind: MakeKind) => void;
+  /** set when "New" asked for this kind: the box takes the focus */
+  focusAt?: number;
+  /** start an AI picture or AI film from an idea (opens its chat) */
+  onStartAi: (kind: FilmKind, idea: string, choices: AiChoices) => Promise<void>;
+  /** open an AI picture set or AI film */
+  onOpenAi: (id: string) => void;
   /** open the library searching for something */
   onSearchLibrary: (query: string) => void;
 }
 
-/** Home after sign-in: start a video right here, manage your own videos, and dip into the library. */
-export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibrary }: Props) {
+/**
+ * Home after sign-in: start something right here, and find your work. The switch at the top (Slides · Image · Video)
+ * changes the whole page: the box's options, and below it your slide videos (and the library), or the team's AI
+ * pictures or AI videos with the kie.ai balance.
+ */
+export function HomePage({ session, kind, onKindChange, focusAt, onOpen, onOpenProject, onStart, onStartAi, onOpenAi, onSearchLibrary }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
   const [registry, setRegistry] = useState<Registry | null>(null);
@@ -156,7 +175,7 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
   // videos made before accounts existed: offered to the user to add to their account (never shown otherwise)
   const [earlier, setEarlier] = useState<ProjectSummary[]>([]);
   // the layout changes as data arrives (first video, earlier videos found): bring new sections in
-  useEntrance(rootRef, [projects === null, loadError, projects?.length ? "videos" : "new", earlier.length > 0]);
+  useEntrance(rootRef, [kind, projects === null, loadError, projects?.length ? "videos" : "new", earlier.length > 0]);
   useEffect(() => {
     let alive = true;
     api
@@ -190,8 +209,12 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
   }, [projects]);
   const continueWith = projects?.find((p) => p.stage !== "complete") ?? null;
   const isNew = projects !== null && projects.length === 0;
-  const summary =
-    projects === null || loadError
+  const slides = kind === "slides";
+  const summary = !slides
+    ? kind === "image"
+      ? "Pictures for posts, banners and ads, made by AI from your words"
+      : "Short AI videos with characters, voices and real motion"
+    : projects === null || loadError
       ? ""
       : isNew
         ? "Describe a video below, or drop in a deck to animate"
@@ -208,95 +231,103 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
           <h1 className="text-[28px] leading-tight font-medium">Home</h1>
           <p className="mt-1 h-5 text-sm text-muted-foreground tabular-nums">{summary}</p>
         </div>
-        <Button variant="outline" onClick={() => onOpen("library")}>
-          <LayoutGrid /> Browse library
-        </Button>
+        {slides && (
+          <Button variant="outline" onClick={() => onOpen("library")}>
+            <LayoutGrid /> Browse library
+          </Button>
+        )}
       </section>
 
-      <QuickStart onStart={onStart} />
+      <QuickStart kind={kind} onKindChange={onKindChange} focusAt={focusAt} onStart={onStart} onStartAi={onStartAi} />
 
-      {!loadError && earlier.length > 0 && (
-        <EarlierVideos
-          videos={earlier}
-          onAdd={(ids) => {
-            claimProjects(ids);
-            toast.success(`Added ${ids.length} video${ids.length === 1 ? "" : "s"} to your account`);
-            setAttempt((n) => n + 1);
-          }}
-        />
-      )}
-
-      {loadError ? (
-        <section data-enter role="alert" className="flex flex-wrap items-center gap-4 rounded-xl border border-destructive/30 bg-destructive/5 p-5 opacity-0">
-          <span className="flex size-9 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
-            <CircleAlert className="size-4" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <p className="text-sm font-medium">Couldn&apos;t load your videos</p>
-            <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{loadError}</p>
-          </div>
-          <Button variant="outline" onClick={retry}>
-            <RotateCw /> Try again
-          </Button>
-        </section>
-      ) : projects === null ? (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-[88px] rounded-xl" />
-          ))}
-        </div>
-      ) : isNew ? (
-        <div className="grid gap-6 lg:grid-cols-[1fr_1.3fr]">
-          <HowItWorks />
-          <LibraryShelf registry={registry} onPick={onSearchLibrary} onOpenLibrary={() => onOpen("library")} />
-        </div>
+      {!slides ? (
+        <AiWork kind={filmKindOf(kind)} onOpen={onOpenAi} />
       ) : (
         <>
-          <section aria-label="Your stats" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label="Videos" value={stats.videos} active={filter === "all"} onClick={() => setFilter("all")} />
-            <Stat label="In progress" value={stats.progress} active={filter === "progress"} onClick={() => setFilter(filter === "progress" ? "all" : "progress")} />
-            <Stat label="Completed" value={stats.done} active={filter === "done"} onClick={() => setFilter(filter === "done" ? "all" : "done")} />
-            <Stat label="Slides approved" value={stats.slides} />
-          </section>
-
-          <div className="grid gap-6 lg:grid-cols-[1.5fr_1fr]">
-            <YourVideos
-              projects={projects}
-              filter={filter}
-              onFilter={setFilter}
-              onOpenProject={onOpenProject}
-              onRenamed={(id, title) => setProjects((list) => list?.map((p) => (p.id === id ? { ...p, title } : p)) ?? null)}
-              onDeleted={(id) => setProjects((list) => list?.filter((p) => p.id !== id) ?? null)}
-              onRestored={(p) => setProjects((list) => (list && !list.some((x) => x.id === p.id) ? [p, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : list))}
+          {!loadError && earlier.length > 0 && (
+            <EarlierVideos
+              videos={earlier}
+              onAdd={(ids) => {
+                claimProjects(ids);
+                toast.success(`Added ${ids.length} video${ids.length === 1 ? "" : "s"} to your account`);
+                setAttempt((n) => n + 1);
+              }}
             />
-            <div className="flex flex-col gap-6">
-              {continueWith ? (
-                <section data-enter aria-label="Continue editing" className="rounded-xl border bg-card p-5 opacity-0">
-                  <p className="text-[13px] text-muted-foreground">Continue editing</p>
-                  <p className="mt-2 truncate text-[15px] font-medium">{continueWith.title}</p>
-                  <p className="mt-1 flex items-center gap-2 text-[13px] text-muted-foreground">
-                    <StageLabel stage={continueWith.stage} />
-                    <span aria-hidden>·</span>
-                    <span>edited {ago(continueWith.updatedAt)}</span>
-                  </p>
-                  <div className="mt-4">
-                    <Filmstrip done={continueWith.approvedCount} total={continueWith.slideCount} size="lg" />
-                  </div>
-                  <Button variant="outline" className="mt-4 w-full" onClick={() => onOpenProject(continueWith.id)}>
-                    Continue <ArrowRight />
-                  </Button>
-                </section>
-              ) : (
-                <section data-enter aria-label="All caught up" className="rounded-xl border bg-card p-5 opacity-0">
-                  <p className="flex items-center gap-2 text-[15px] font-medium">
-                    <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" /> All caught up
-                  </p>
-                  <p className="mt-1 text-[13px] text-muted-foreground">Every video is complete. Describe a new one above whenever you&apos;re ready.</p>
-                </section>
-              )}
+          )}
+
+          {loadError ? (
+            <section data-enter role="alert" className="flex flex-wrap items-center gap-4 rounded-xl border border-destructive/30 bg-destructive/5 p-5 opacity-0">
+              <span className="flex size-9 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+                <CircleAlert className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium">Couldn&apos;t load your videos</p>
+                <p className="mt-0.5 truncate text-[13px] text-muted-foreground">{loadError}</p>
+              </div>
+              <Button variant="outline" onClick={retry}>
+                <RotateCw /> Try again
+              </Button>
+            </section>
+          ) : projects === null ? (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <Skeleton key={i} className="h-[88px] rounded-xl" />
+              ))}
+            </div>
+          ) : isNew ? (
+            <div className="grid gap-6 lg:grid-cols-[1fr_1.3fr]">
+              <HowItWorks />
               <LibraryShelf registry={registry} onPick={onSearchLibrary} onOpenLibrary={() => onOpen("library")} />
             </div>
-          </div>
+          ) : (
+            <>
+              <section aria-label="Your stats" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <Stat label="Videos" value={stats.videos} active={filter === "all"} onClick={() => setFilter("all")} />
+                <Stat label="In progress" value={stats.progress} active={filter === "progress"} onClick={() => setFilter(filter === "progress" ? "all" : "progress")} />
+                <Stat label="Completed" value={stats.done} active={filter === "done"} onClick={() => setFilter(filter === "done" ? "all" : "done")} />
+                <Stat label="Slides approved" value={stats.slides} />
+              </section>
+
+              <div className="grid gap-6 lg:grid-cols-[1.5fr_1fr]">
+                <YourVideos
+                  projects={projects}
+                  filter={filter}
+                  onFilter={setFilter}
+                  onOpenProject={onOpenProject}
+                  onRenamed={(id, title) => setProjects((list) => list?.map((p) => (p.id === id ? { ...p, title } : p)) ?? null)}
+                  onDeleted={(id) => setProjects((list) => list?.filter((p) => p.id !== id) ?? null)}
+                  onRestored={(p) => setProjects((list) => (list && !list.some((x) => x.id === p.id) ? [p, ...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : list))}
+                />
+                <div className="flex flex-col gap-6">
+                  {continueWith ? (
+                    <section data-enter aria-label="Continue editing" className="rounded-xl border bg-card p-5 opacity-0">
+                      <p className="text-[13px] text-muted-foreground">Continue editing</p>
+                      <p className="mt-2 truncate text-[15px] font-medium">{continueWith.title}</p>
+                      <p className="mt-1 flex items-center gap-2 text-[13px] text-muted-foreground">
+                        <StageLabel stage={continueWith.stage} />
+                        <span aria-hidden>·</span>
+                        <span>edited {ago(continueWith.updatedAt)}</span>
+                      </p>
+                      <div className="mt-4">
+                        <Filmstrip done={continueWith.approvedCount} total={continueWith.slideCount} size="lg" />
+                      </div>
+                      <Button variant="outline" className="mt-4 w-full" onClick={() => onOpenProject(continueWith.id)}>
+                        Continue <ArrowRight />
+                      </Button>
+                    </section>
+                  ) : (
+                    <section data-enter aria-label="All caught up" className="rounded-xl border bg-card p-5 opacity-0">
+                      <p className="flex items-center gap-2 text-[15px] font-medium">
+                        <span aria-hidden className="size-1.5 rounded-full bg-emerald-500" /> All caught up
+                      </p>
+                      <p className="mt-1 text-[13px] text-muted-foreground">Every video is complete. Describe a new one above whenever you&apos;re ready.</p>
+                    </section>
+                  )}
+                  <LibraryShelf registry={registry} onPick={onSearchLibrary} onOpenLibrary={() => onOpen("library")} />
+                </div>
+              </div>
+            </>
+          )}
         </>
       )}
     </div>
@@ -305,7 +336,26 @@ export function HomePage({ session, onOpen, onOpenProject, onStart, onSearchLibr
 
 // ───────────────────────── quick start ─────────────────────────
 
-function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
+/** what the button says for each kind */
+const PLAN_LABEL: Record<MakeKind, string> = { slides: "Plan my video", image: "Plan my picture", video: "Plan my AI video" };
+const DESCRIBE: Record<MakeKind, string> = { slides: "Describe your video", image: "Describe your picture", video: "Describe your AI video" };
+
+function QuickStart({
+  kind,
+  onKindChange,
+  focusAt,
+  onStart,
+  onStartAi,
+}: {
+  kind: MakeKind;
+  onKindChange: (k: MakeKind) => void;
+  focusAt?: number;
+  onStart: (s: StartRequest) => void;
+  onStartAi: (kind: FilmKind, idea: string, choices: AiChoices) => Promise<void>;
+}) {
+  // slides (the studio, as before), an AI picture, or an AI video
+  const [busy, setBusy] = useState(false);
+  const [picks, setPicks] = useState<AiPicks>(NO_PICKS);
   const [prompt, setPrompt] = useState("");
   const [template, setTemplate] = useState<TemplateId | null>(null);
   const [idea, setIdea] = useState(0);
@@ -332,16 +382,34 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+  // "New" → Image or Video: ready to type
+  useEffect(() => {
+    if (focusAt) inputRef.current?.focus();
+  }, [focusAt]);
 
+  const slides = kind === "slides";
+  // the ideas shown as the placeholder (and picked by "Surprise me") for the kind chosen
+  const ideas = slides ? IDEAS.map((i) => i.text) : EXAMPLES[filmKindOf(kind)];
   const submit = () => {
     const text = prompt.trim();
     if (!text) {
       inputRef.current?.focus();
       return;
     }
-    onStart({ prompt: text, options: template ? { template } : undefined });
+    if (slides) return onStart({ prompt: text, options: template ? { template } : undefined });
+    if (busy) return;
+    setBusy(true);
+    onStartAi(filmKindOf(kind), text, aiChoices(filmKindOf(kind), picks)).catch((e) => {
+      toast.error((e as Error).message);
+      setBusy(false);
+    });
   };
   const surprise = () => {
+    if (!slides) {
+      setPrompt(ideas[Math.floor(Math.random() * ideas.length)]);
+      inputRef.current?.focus();
+      return;
+    }
     const pick = IDEAS[Math.floor(Math.random() * IDEAS.length)];
     setPrompt(pick.text);
     setTemplate(pick.template);
@@ -361,13 +429,16 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
   return (
     <section
       data-enter
-      aria-label="Start a new video"
+      aria-label="Start something new"
       onDragOver={(e) => {
+        // slides and images can be dropped in to make a slide video
+        if (!slides) return;
         e.preventDefault();
         setDragging(true);
       }}
       onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node) && setDragging(false)}
       onDrop={(e) => {
+        if (!slides) return;
         e.preventDefault();
         setDragging(false);
         takeFiles(e.dataTransfer.files);
@@ -379,8 +450,16 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
       )}
     >
       <div className="relative flex flex-col gap-4 p-5 sm:p-6">
-        <div className="flex items-center gap-2">
-          <h2 className="text-[15px] font-medium">New video</h2>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h2 className="text-[15px] font-medium">What do you want to make?</h2>
+          <KindSwitch
+            value={kind}
+            onChange={(k) => {
+              onKindChange(k);
+              setIdea(0);
+              inputRef.current?.focus();
+            }}
+          />
           <span className="ml-auto hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
             <Kbd>/</Kbd> to type
           </span>
@@ -390,7 +469,7 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
           <textarea
             ref={inputRef}
             id="home-prompt"
-            aria-label="Describe your video"
+            aria-label={DESCRIBE[kind]}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onFocus={() => setFocused(true)}
@@ -403,17 +482,18 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
             }}
             rows={2}
             className="block w-full resize-none bg-transparent text-base leading-relaxed outline-none placeholder:text-transparent sm:text-lg"
-            placeholder="Describe your video"
+            placeholder={DESCRIBE[kind]}
           />
           {!prompt && (
             <span key={idea} aria-hidden className="pointer-events-none absolute inset-0 animate-in fade-in slide-in-from-bottom-1 duration-500 motion-reduce:animate-none text-base leading-relaxed text-muted-foreground/70 sm:text-lg">
-              {active?.placeholder?.replace(/^e\.g\.\s*/, "") ?? IDEAS[idea].text}…
+              {(slides ? active?.placeholder?.replace(/^e\.g\.\s*/, "") : undefined) ?? ideas[idea % ideas.length]}…
             </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {TEMPLATES.map((t) => {
+          {!slides && <AiOptions kind={filmKindOf(kind)} value={picks} onChange={setPicks} />}
+          {slides && TEMPLATES.map((t) => {
             const Icon = TEMPLATE_ICON[t.id];
             const on = template === t.id;
             return (
@@ -442,16 +522,24 @@ function QuickStart({ onStart }: { onStart: (s: StartRequest) => void }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 border-t pt-4">
-          <input ref={fileRef} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => takeFiles(e.target.files)} />
-          <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => fileRef.current?.click()}>
-            <Upload /> Upload slides or images
-          </Button>
-          <span className="hidden text-xs text-muted-foreground sm:inline">or drop them here</span>
+          {slides ? (
+            <>
+              <input ref={fileRef} type="file" multiple accept={ACCEPT} className="hidden" onChange={(e) => takeFiles(e.target.files)} />
+              <Button variant="ghost" size="sm" className="text-muted-foreground" onClick={() => fileRef.current?.click()}>
+                <Upload /> Upload slides or images
+              </Button>
+              <span className="hidden text-xs text-muted-foreground sm:inline">or drop them here</span>
+            </>
+          ) : (
+            <span className="text-xs text-muted-foreground">
+              Nothing is spent until you approve · {aiCost(filmKindOf(kind), picks)}
+            </span>
+          )}
           <span className="ml-auto hidden items-center gap-1 text-xs text-muted-foreground md:flex">
             <Kbd>Enter</Kbd> to start · <Kbd>Shift</Kbd>+<Kbd>Enter</Kbd> new line
           </span>
-          <Button size="lg" className="px-4" onClick={submit} disabled={!prompt.trim()}>
-            Plan my video <ArrowRight />
+          <Button size="lg" className="px-4" onClick={submit} disabled={!prompt.trim() || busy}>
+            {PLAN_LABEL[kind]} {busy ? <Loader2 className="animate-spin" /> : <ArrowRight />}
           </Button>
         </div>
       </div>

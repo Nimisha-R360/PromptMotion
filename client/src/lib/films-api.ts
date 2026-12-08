@@ -1,0 +1,116 @@
+import { styleOf, type Film, type FilmAspect, type FilmItemKind, type FilmKind, type FilmPlan, type FilmSettings, type FilmStage, type FilmStyle, type FilmSummary } from "@backend/lib/film/types";
+import { json, request } from "@/lib/api";
+
+/** AI films and kie.ai (see backend/app/api/films and backend/app/api/kie) */
+
+export interface KieStatus {
+  hasKey: boolean;
+  source: "app" | "env" | null;
+  /** the balance right now (null: no key, or it couldn't be checked) */
+  credits: number | null;
+  error: string | null;
+  spent: { total: number; last7days: number; pending: number; byStep: { step: string; credits: number; tasks: number }[] };
+}
+
+export interface StepEstimate {
+  estimate: number;
+  balance: number | null;
+  jobs: { kind: FilmItemKind; target: string; credits: number; blocked?: string }[];
+}
+
+export interface StepStarted {
+  started: number;
+  estimate: number;
+  balance: number | null;
+  skipped: { target: string; why: string }[];
+  film: Film;
+}
+
+export interface FilmExportResult {
+  seconds: number;
+  bytes: number;
+  shots: number;
+  missing: string[];
+  warnings: string[];
+  url: string;
+}
+
+const send = (url: string, method: string, body?: unknown) =>
+  request(url, { method, headers: body === undefined ? undefined : { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+
+export const filmsApi = {
+  kie: () => request("/api/kie", { cache: "no-store" }).then(json<KieStatus>),
+  saveKieKey: (apiKey: string) => send("/api/kie", "PATCH", { apiKey }).then(json<KieStatus>),
+
+  list: () => request("/api/films", { cache: "no-store" }).then(json<FilmSummary[]>),
+  create: (v: { kind?: FilmKind; title: string; brief: string; style: FilmStyle; aspect?: FilmAspect; targetSeconds: number }) => send("/api/films", "POST", v).then(json<Film>),
+  get: (id: string) => request(`/api/films/${id}`, { cache: "no-store" }).then(json<Film>),
+  update: (id: string, patch: Partial<{ title: string; brief: string; style: FilmStyle; aspect: FilmAspect; settings: Partial<FilmSettings>; plan: FilmPlan | null; stage: FilmStage }>) =>
+    send(`/api/films/${id}`, "PATCH", patch).then(json<Film>),
+  remove: (id: string) => send(`/api/films/${id}`, "DELETE").then(json<void>),
+
+  /** a message to the AI director: it writes or changes the plan (the app's text model, not kie.ai) */
+  chat: (id: string, message: string, signal?: AbortSignal) =>
+    request(`/api/films/${id}/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message }), signal }).then(json<Film>),
+  estimate: (id: string, kind: FilmItemKind, targets: string[]) => send(`/api/films/${id}/generate`, "POST", { kind, targets, dryRun: true }).then(json<StepEstimate>),
+  generate: (id: string, kind: FilmItemKind, targets: string[]) => send(`/api/films/${id}/generate`, "POST", { kind, targets }).then(json<StepStarted>),
+  choose: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { chosen: true }).then(json<Film>),
+  removeItem: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "DELETE").then(json<Film>),
+  upload: (id: string, target: string, file: File) => {
+    const form = new FormData();
+    form.append("target", target);
+    form.append("file", file);
+    return request(`/api/films/${id}/upload`, { method: "POST", body: form }).then(json<Film>);
+  },
+  exportFilm: (id: string) => send(`/api/films/${id}/export`, "POST").then(json<FilmExportResult>),
+};
+
+export const itemUrl = (filmId: string, itemId: string) => `/api/films/${filmId}/items/${itemId}`;
+export const exportUrl = (filmId: string, download = false) => `/api/films/${filmId}/export${download ? "?download=1" : ""}`;
+
+/** the idea a new film or set of pictures was started with: sent to the director once its chat opens */
+const firstMessages = new Map<string, string>();
+/** the idea to send for this film (once: it's forgotten when taken) */
+export function takeFirstMessage(filmId: string): string | undefined {
+  const text = firstMessages.get(filmId);
+  firstMessages.delete(filmId);
+  return text;
+}
+
+/** what was picked on the home page before starting (left out: the AI decides from the description) */
+export interface AiChoices {
+  aspect?: FilmAspect;
+  style?: FilmStyle;
+  /** a film's length, seconds */
+  seconds?: number;
+}
+
+const SIZE_WORDS: Record<FilmAspect, string> = { "1:1": "square 1:1", "4:5": "portrait 4:5", "9:16": "tall 9:16", "16:9": "wide 16:9" };
+
+/** the idea, with what was picked added on a line of its own so the AI keeps it (and the chat shows it) */
+export function ideaWithChoices(kind: FilmKind, idea: string, c: AiChoices): string {
+  const parts = [
+    c.aspect && `${kind === "image" ? "Size" : "Shape"}: ${SIZE_WORDS[c.aspect]}`,
+    c.style && `Style: ${styleOf(c.style).label}`,
+    kind === "film" && c.seconds && `Length: ${c.seconds} seconds`,
+  ].filter(Boolean);
+  return parts.length ? `${idea.trim()}\n\n${parts.join(" · ")}` : idea.trim();
+}
+
+/**
+ * Start an AI film or a set of AI pictures from an idea (typed on the home page): creates it (free) and returns its
+ * id; its chat sends the idea to the AI when it opens. Nothing is spent on kie.ai here.
+ */
+export async function startAi(kind: FilmKind, idea: string, choices: AiChoices = {}): Promise<string> {
+  const image = kind === "image";
+  const f = await filmsApi.create({
+    kind,
+    title: image ? "New picture" : "New film",
+    brief: "",
+    style: choices.style ?? (image ? "realistic" : "cartoon3d"),
+    aspect: choices.aspect ?? (image ? undefined : "16:9"),
+    targetSeconds: choices.seconds ?? 15,
+  });
+  firstMessages.set(f.id, ideaWithChoices(kind, idea, choices));
+  return f.id;
+}

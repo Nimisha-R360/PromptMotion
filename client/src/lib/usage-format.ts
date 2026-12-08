@@ -25,6 +25,7 @@ export const PURPOSE_LABEL: Record<UsagePurpose, string> = {
   outline: "Outline",
   design: "Slide design",
   narration: "Voiceover script",
+  film: "AI film shot lists",
   memory: "Memory",
   "key-check": "Key checks",
   other: "Other",

@@ -3,11 +3,13 @@ import { Player } from "./player";
 import { WebPage } from "./webpage";
 import { RUNTIME_CSS } from "./styles";
 import { implementedIds } from "./scene";
+import { createRecorder, type Recorder } from "./record";
 
 declare global {
   interface Window {
     __PM_SPEC__?: VideoSpec;
-    PromptMotion?: { player?: Player; boot: typeof boot; implementedIds: typeof implementedIds };
+    /** `record`: recording mode only (the MP4 recorder's controls) */
+    PromptMotion?: { player?: Player; record?: Recorder; boot: typeof boot; implementedIds: typeof implementedIds };
   }
 }
 
@@ -75,7 +77,7 @@ function boot(spec: VideoSpec) {
       return;
     }
     const player = new Player(spec, document.body);
-    window.PromptMotion = { player, boot, implementedIds };
+    window.PromptMotion = { player, record: spec.record ? createRecorder(player) : undefined, boot, implementedIds };
   };
   // wait for web fonts (max 1.5s) so text splitting measures the final glyphs
   const fonts = (document as Document & { fonts?: FontFaceSet }).fonts;

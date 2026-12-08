@@ -15,7 +15,8 @@
     "test": "tsx --conditions=react-server --tsconfig tsconfig.json --test ../agents/tests/*.test.ts",
     "test:xss": "node scripts/build-runtime.mjs && node scripts/build-magicui.mjs && node scripts/build-lottie.mjs && tsx scripts/test-xss.ts",
     "test:remocn": "node scripts/build-runtime.mjs && node scripts/build-remocn.mjs && tsx scripts/test-remocn.ts",
-    "db:import-sqlite": "tsx scripts/migrate-sqlite-to-postgres.ts"
+    "db:import-sqlite": "tsx scripts/migrate-sqlite-to-postgres.ts",
+    "record:mp4": "tsx --conditions=react-server --tsconfig tsconfig.json scripts/record-mp4.ts"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",
@@ -47,12 +48,14 @@
     "kokoro-js": "^1.2.1",
     "lottie-web": "^5.13.0",
     "lucide-react": "^1.78.0",
+    "mediabunny": "^1.66.0",
     "motion": "^14.14.0",
     "nanoid": "^6.0.2",
     "next": "16.4.6",
     "opentype.js": "^2.0.0",
     "pdfjs-dist": "^6.5.438",
     "pg": "^8.23.1",
+    "puppeteer-core": "^25.18.1",
     "radix-ui": "^1.8.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -80,7 +83,6 @@
     "esbuild": "^0.28.2",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
-    "puppeteer-core": "^25.18.1",
     "tailwindcss": "4.3.3",
     "tsx": "^4.23.15",
     "typescript": "^5"

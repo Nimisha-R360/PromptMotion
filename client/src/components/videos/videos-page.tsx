@@ -4,13 +4,45 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { useEntrance } from "@/components/auth/motion";
+import { AiList } from "@/components/home/ai-work";
+import { KindSwitch, filmKindOf, type MakeKind } from "@/components/shell/make-kind";
 import type { ProjectSummary } from "@backend/lib/types";
+import type { FilmKind } from "@backend/lib/film/types";
+
+/** the page's New button for each kind */
+const NEW_LABEL: Record<MakeKind, string> = { slides: "New video", image: "New picture", video: "New AI video" };
+const AI_SUBTITLE: Record<Exclude<MakeKind, "slides">, string> = {
+  image: "Pictures the team made with AI · open one to continue it in its chat",
+  video: "AI videos the team made · open one to continue it in its chat",
+};
 
 /**
  * The Videos page (left rail → Videos, /videos): the user's videos in a grid, each one playing while it is hovered
  * or focused. Click opens the video in the studio.
+ * With the AI handlers, a switch (Slides · Image · Video, shared with Home and the studio) shows the team's AI pictures
+ * or AI videos instead; they open in their chat.
  */
-export function VideosPage({ onOpenProject, onNewVideo }: { onOpenProject: (id: string) => void; onNewVideo: () => void }) {
+export function VideosPage({
+  kind = "slides",
+  onKindChange,
+  onOpenProject,
+  onNewVideo,
+  onOpenAi,
+  onNewAi,
+}: {
+  kind?: MakeKind;
+  onKindChange?: (kind: MakeKind) => void;
+  onOpenProject: (id: string) => void;
+  onNewVideo: () => void;
+  onOpenAi?: (id: string) => void;
+  onNewAi?: (kind: FilmKind) => void;
+}) {
+  const ai = onKindChange && onOpenAi && onNewAi ? { onKindChange, onOpenAi, onNewAi } : null;
+  const shownKind: MakeKind = ai ? kind : "slides";
+  const rootRef = useRef<HTMLDivElement>(null);
+  // the AI lists fade in (data-enter)
+  useEntrance(rootRef, [shownKind]);
   const [items, setItems] = useState<ProjectSummary[] | null>(null);
   const [error, setError] = useState(false);
   const [query, setQuery] = useState("");
@@ -27,18 +59,31 @@ export function VideosPage({ onOpenProject, onNewVideo }: { onOpenProject: (id: 
   const q = query.trim().toLowerCase();
   const shown = (items ?? []).filter((p) => !q || p.title.toLowerCase().includes(q));
   const finished = (items ?? []).filter((p) => p.stage === "complete").length;
+  const slides = shownKind === "slides";
+  const onNew = () => (ai && !slides ? ai.onNewAi(filmKindOf(shownKind)) : onNewVideo());
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10 [&_svg]:[stroke-width:1.5]">
+    <div ref={rootRef} className="mx-auto flex w-full max-w-7xl flex-col gap-6 px-4 py-8 sm:px-8 sm:py-10 [&_svg]:[stroke-width:1.5]">
       <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-[28px] leading-tight font-medium">Videos</h1>
-          <p className="mt-1 h-5 text-sm text-muted-foreground tabular-nums">
-            {items ? `${items.length} ${items.length === 1 ? "video" : "videos"} · ${finished} finished · hover a video to play it` : ""}
-          </p>
+        <div className="flex flex-col items-start gap-4">
+          {ai && (
+            <KindSwitch
+              value={shownKind}
+              onChange={(k) => {
+                ai.onKindChange(k);
+                setQuery("");
+              }}
+            />
+          )}
+          <div>
+            <h1 className="text-[28px] leading-tight font-medium">Videos</h1>
+            <p className="mt-1 h-5 text-sm text-muted-foreground tabular-nums">
+              {!slides ? AI_SUBTITLE[shownKind] : items ? `${items.length} ${items.length === 1 ? "video" : "videos"} · ${finished} finished · hover a video to play it` : ""}
+            </p>
+          </div>
         </div>
         <div className="flex w-full items-center gap-2 sm:w-auto">
-          {!!items?.length && (
+          {slides && !!items?.length && (
             <div className="relative flex-1 sm:w-64 sm:flex-none">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
               <Input aria-label="Search your videos" placeholder="Search your videos" value={query} onChange={(e) => setQuery(e.target.value)} className="h-9 pl-8" />
@@ -49,13 +94,15 @@ export function VideosPage({ onOpenProject, onNewVideo }: { onOpenProject: (id: 
               )}
             </div>
           )}
-          <Button onClick={onNewVideo}>
-            <Plus /> New video
+          <Button onClick={onNew}>
+            <Plus /> {NEW_LABEL[shownKind]}
           </Button>
         </div>
       </header>
 
-      {error ? (
+      {ai && !slides ? (
+        <AiList key={shownKind} kind={filmKindOf(shownKind)} onOpen={ai.onOpenAi} wide />
+      ) : error ? (
         <p className="py-16 text-center text-sm text-muted-foreground">Couldn&apos;t load your videos. Try again in a moment.</p>
       ) : !items ? (
         <p className="flex items-center justify-center gap-2 py-16 text-sm text-muted-foreground">

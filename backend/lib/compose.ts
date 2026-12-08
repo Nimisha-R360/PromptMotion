@@ -26,6 +26,8 @@ function bundle(file: string): string {
 export const runtimeCode = () => bundle("pm-runtime.js");
 /** The Onda add-on (React + Remotion + Onda cards and charts): only for pages whose slides use one. */
 export const ondaCode = () => bundle("pm-onda.js");
+/** Recording mode (the frame clock and the frame-by-frame video decoder): runs before every other script of a page made for the MP4 export. */
+export const recordCode = () => bundle("pm-record.js");
 
 const REMOCN_DIR = path.join(process.cwd(), "runtime-dist", "remocn");
 const fileCache = new Map<string, { mtime: number; code: string }>();
@@ -146,11 +148,13 @@ export function composeHtml(spec: VideoSpec): string {
   const lottie = lottieCode(spec)
     .map((c) => `<script>${c.replace(/<\/script/gi, "<\\/script")}</script>\n`)
     .join("");
+  // recording mode: the frame clock has to be in place before anything else reads the time
+  const record = spec.record ? `<script>${recordCode().replace(/<\/script/gi, "<\\/script")}</script>\n` : "";
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+${record}<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="Prompt Motion">
 <title>${escapeHtml(spec.title || "Prompt Motion video")}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">

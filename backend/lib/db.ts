@@ -65,8 +65,21 @@ async function migrate() {
   }
 }
 
+/** dev only: migration files seen at the last check (a new one added while the server runs is applied) */
+let seen = "";
+let checkedAt = 0;
+function newMigrationFiles(): boolean {
+  if (process.env.NODE_ENV === "production" || Date.now() - checkedAt < 3000) return false;
+  checkedAt = Date.now();
+  const now = fs.readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith(".sql")).sort().join("|");
+  const changed = seen !== "" && now !== seen;
+  seen = now;
+  return changed;
+}
+
 /** Resolves once the schema is up to date (retried on the next call after a failure). */
 export function ready(): Promise<void> {
+  if (newMigrationFiles()) globalThis.__pmMigrated = undefined;
   globalThis.__pmMigrated ??= migrate().catch((e) => {
     globalThis.__pmMigrated = undefined;
     throw e;

@@ -8,6 +8,7 @@ import { gsapEngine } from "./engines/gsap";
 import { isRemocnId, isVideoSrc, remocnAvailable, remocnBackground, remocnDecor, remocnScene, remocnText } from "./engines/remocn";
 import { cardAddon, cardField, cardMode, cardTakesLists, isCardId, isChartId, isCounterId, isTextRevealId, type CardMode } from "./cards";
 import { ondaNumber, ondaText, ondaTextAvailable } from "./engines/onda";
+import type { Film } from "./record-film";
 
 const ENGINES: EngineImpls[] = [remotion, anime, motion, gsapEngine];
 
@@ -105,24 +106,41 @@ function tag<E extends HTMLElement>(el: E, field: string, i?: number): E {
   return el;
 }
 
+/** Recording mode: a video drawn frame by frame onto a canvas (runtime/record-film.ts), instead of a <video>. */
+function recordedFilm(src: string): { el: HTMLCanvasElement; film: Film } | undefined {
+  const films = window.__PM_FILMS__;
+  if (!films || !document.body.classList.contains("pm-record")) return undefined;
+  const el = h("canvas", "pm-film") as HTMLCanvasElement;
+  return { el, film: films.open(src, el) };
+}
+
 export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent: HTMLElement, before: Node | null): BuiltScene {
   const A = spec.animations;
   const ctx: Ctx = { theme, seed: index * 7919 + 17, duration: spec.duration };
   const style = spec.style && STYLES.includes(spec.style) ? spec.style : STYLES[index % STYLES.length];
   const el = h("section", `pm-scene pm-l-${spec.layout} pm-s-${style}`);
   el.dataset.index = String(index);
+  /** recording mode (MP4 export) */
+  const recording = document.body.classList.contains("pm-record");
   const bg = h("div", "pm-bg");
   const decor = h("div", "pm-decor");
   const content = h("div", "pm-content");
   el.append(bg, decor, content);
   // a stock video behind the text (over the animated background, under the ornaments and words)
   let backdrop: HTMLVideoElement | null = null;
+  let backdropFilm: ReturnType<typeof recordedFilm>;
   if (spec.backdrop?.src) {
     const layer = h("div", "pm-backdrop");
-    backdrop = h("video") as HTMLVideoElement;
-    Object.assign(backdrop, { src: spec.backdrop.src, muted: true, playsInline: true, preload: "auto", loop: false });
-    backdrop.setAttribute("aria-hidden", "true");
-    layer.appendChild(backdrop);
+    backdropFilm = recordedFilm(spec.backdrop.src);
+    if (backdropFilm) {
+      backdropFilm.el.setAttribute("aria-hidden", "true");
+      layer.appendChild(backdropFilm.el);
+    } else {
+      backdrop = h("video") as HTMLVideoElement;
+      Object.assign(backdrop, { src: spec.backdrop.src, muted: true, playsInline: true, preload: "auto", loop: false });
+      backdrop.setAttribute("aria-hidden", "true");
+      layer.appendChild(backdrop);
+    }
     bg.after(layer);
     el.classList.add("pm-with-backdrop");
   }
@@ -135,6 +153,7 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   let showcase: HTMLElement | null = null;
   /** uploaded video clip: scrubbed with the master clock */
   let video: HTMLVideoElement | null = null;
+  let clipFilm: ReturnType<typeof recordedFilm>;
 
   const big = spec.layout === "hero" || spec.layout === "closing" || spec.layout === "big-number";
   const title = tag(h("h1", "pm-title", spec.title), "title");
@@ -246,7 +265,10 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
       // a card beside the text takes the image's place
       if (spec.layout === "split-image" && mode !== "side") {
         const fig = h("figure", "pm-media");
-        if (spec.image && isVideoSrc(spec.image)) {
+        if (spec.image && isVideoSrc(spec.image) && (clipFilm = recordedFilm(spec.image))) {
+          clipFilm.el.setAttribute("aria-label", spec.imageAlt || spec.title);
+          fig.appendChild(clipFilm.el);
+        } else if (spec.image && isVideoSrc(spec.image)) {
           video = h("video") as HTMLVideoElement;
           Object.assign(video, { src: spec.image, muted: true, playsInline: true, preload: "auto", loop: false });
           video.setAttribute("aria-label", spec.imageAlt || spec.title);
@@ -393,7 +415,9 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   parent.insertBefore(el, before);
   const t = (start: number, label: string, mk: () => Seek, fb: () => Seek) => tracks.push({ start, seek: safeTry(mk, fb, label) });
 
-  t(0, A.background, () => impl("background", A.background)(bg, ctx), () => impl("background", FALLBACK.background)(bg, ctx));
+  // a stock video covers the animated background completely (.pm-backdrop is opaque): recording doesn't draw it
+  // (a full-screen WebGL background costs about half a second per picture without a graphics card)
+  if (!(recording && spec.backdrop?.src)) t(0, A.background, () => impl("background", A.background)(bg, ctx), () => impl("background", FALLBACK.background)(bg, ctx));
   t(0.15, A.decor, () => impl("decor", A.decor)(decor, ctx), () => () => {});
   const isTitleHidden = (spec.layout === "quote" && !spec.body) || mode === "full";
   if (!isTitleHidden) t(0.25, A.title, () => impl("text", A.title)(title, ctx), () => impl("entrance", FALLBACK.entrance)(title, ctx));
@@ -419,6 +443,8 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
       () => remocnScene(A.scene!, box, { title: spec.title, subtitle: spec.subtitle ?? spec.body, bullets: spec.bullets, images: spec.images ?? (spec.image ? [spec.image] : undefined) }, ctx),
       () => () => {},
     );
+  // how far a video may be from the slide's time before it's moved (recording: every frame, exactly)
+  const scrub = recording ? 0.001 : 0.04;
   const clip = video;
   if (clip)
     tracks.push({
@@ -427,20 +453,27 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
         // a paused <video> scrubbed to the scene time (loops if the clip is shorter than the slide)
         const d = clip.duration;
         const target = Number.isFinite(d) && d > 0 ? Math.max(0, tt) % d : Math.max(0, tt);
-        if (Math.abs(clip.currentTime - target) > 0.04) clip.currentTime = target;
+        if (Math.abs(clip.currentTime - target) > scrub) clip.currentTime = target;
       },
     });
+  const drawn = clipFilm;
+  if (drawn) tracks.push({ start: 0, seek: (tt) => drawn.film.show(tt) });
   const film = backdrop;
-  if (film) {
+  const filmEl = backdropFilm?.el ?? film;
+  if (filmEl) {
     // like the clip above, plus a slow push-in (a camera move) over the slide
     const span = Math.max(4, spec.duration || 6);
+    const recorded = backdropFilm?.film;
     tracks.push({
       start: 0,
       seek: (tt) => {
-        const d = film.duration;
-        const target = Number.isFinite(d) && d > 0 ? Math.max(0, tt) % d : Math.max(0, tt);
-        if (Math.abs(film.currentTime - target) > 0.04) film.currentTime = target;
-        film.style.transform = `scale(${(1.02 + 0.06 * Math.min(1, Math.max(0, tt) / span)).toFixed(4)})`;
+        if (recorded) recorded.show(tt);
+        else if (film) {
+          const d = film.duration;
+          const target = Number.isFinite(d) && d > 0 ? Math.max(0, tt) % d : Math.max(0, tt);
+          if (Math.abs(film.currentTime - target) > scrub) film.currentTime = target;
+        }
+        filmEl.style.transform = `scale(${(1.02 + 0.06 * Math.min(1, Math.max(0, tt) / span)).toFixed(4)})`;
       },
     });
   }
@@ -461,7 +494,8 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   let voice: SceneVoice | undefined;
   if (spec.voice?.src && spec.voice.duration > 0) {
     const audio = new Audio();
-    audio.preload = "auto";
+    // recording takes the sound from the files, not from the page
+    audio.preload = recording ? "none" : "auto";
     audio.src = spec.voice.src;
     voice = { audio, start: index === 0 ? 0.4 : 0.6, duration: spec.voice.duration, captions: spec.voice.captions ?? [] };
   }
