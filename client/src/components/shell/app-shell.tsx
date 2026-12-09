@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { HomeRail, type HomeRailActions } from "./home-rail";
 
 /** films: one AI picture set or AI video, open (it belongs to Home: AI work is listed on Home and the Videos page) */
-export type ShellPage = "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters" | "films";
+export type ShellPage = "home" | "videos" | "library" | "studio" | "bin" | "characters" | "films";
 
 const NAV: { id: ShellPage; label: string; icon: LucideIcon; hint: string }[] = [
   { id: "home", label: "Home", icon: House, hint: "Overview" },

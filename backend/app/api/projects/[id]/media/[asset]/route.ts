@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { apiError } from "@/lib/api";
 import { assetFile } from "@/lib/assets";
+import { denyProjectView } from "@/lib/signed";
 
 export const runtime = "nodejs";
 
@@ -11,6 +12,9 @@ export const runtime = "nodejs";
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string; asset: string }> }) {
   const { id, asset } = await params;
+  // the owner's session (cookie: the browser loads this by itself) or a signed view token (lib/signed.ts)
+  const { denied } = await denyProjectView(req, id);
+  if (denied) return denied;
   const row = await assetFile(id, asset.replace(/^asset:/, ""));
   if (!row) return apiError(404, "not_found", "Media not found");
   const headers = {

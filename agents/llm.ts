@@ -1,10 +1,15 @@
 import "server-only";
+import { ActionError } from "@agents/actions-error";
 import { CancelledError, currentSignal, throwIfCancelled } from "@agents/cancel";
-import { activeCloud, AUX_MODELS, cloudChat, describeProviderError, isProviderUnavailable, PROVIDER_NAME, recordCloudResult, verifyCloud, type LlmProvider } from "@agents/llm-providers";
-import { recordUsage } from "@agents/usage";
+import { activeCloud, cloudChat, describeProviderError, isProviderUnavailable, PROVIDER_NAME, recordCloudResult, verifyCloud, type LlmProvider } from "@agents/llm-providers";
+import { recordUsage, withUsage } from "@agents/usage";
+import { agentForPurpose, llmTarget } from "@agents/agent-models";
+import { traced } from "@agents/trace";
+import type { AgentId } from "@backend/lib/agent-registry";
 import type { UsagePurpose } from "@backend/lib/usage-types";
 import { findLlm } from "@backend/lib/admin/catalog";
 import { checkLimits, TokenLimitReached } from "@backend/lib/admin/limits";
+import { flattenSystem } from "@agents/prompts";
 
 /**
  * Client for the local llama.cpp model (OpenAI-compatible API: llama-cpp-python server or native llama-server).
@@ -15,6 +20,11 @@ export const LLM_MODEL = process.env.LLM_MODEL ?? "qwen2.5-3b-instruct";
 const TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS ?? 240_000);
 
 export class LlmUnavailableError extends Error {}
+/**
+ * The cloud model is rate-limited (429): it works, just not this second. Not "unavailable": the rule-based fallback must
+ * not take over (it would act without the model's judgement), so the user is told to try again instead.
+ */
+export class LlmRateLimitedError extends ActionError {}
 
 // ───────────── model activity + prompt-cache warmth (shared across requests) ─────────────
 
@@ -134,6 +144,8 @@ export interface ChatJsonOptions {
   aux?: boolean;
   /** what the call is for (recorded with its token usage) */
   purpose?: UsagePurpose;
+  /** which agent is calling (admin console · Agents): picks its model; else attributed by `purpose` */
+  agent?: AgentId;
 }
 
 /**
@@ -142,7 +154,7 @@ export interface ChatJsonOptions {
  * Progress to the browser is reported by the route via heartbeats instead.
  */
 /** The admin console's rules for one call: the model must not be turned off, and no token limit may be reached. */
-async function adminGate(provider: string, model: string) {
+export async function adminGate(provider: string, model: string) {
   const entry = provider === "local" ? null : await findLlm(provider, model).catch(() => null);
   if (entry && !entry.enabled) throw new LlmUnavailableError(`${entry.name} is turned off in the admin console.`);
   try {
@@ -158,11 +170,22 @@ export async function chatJson<T>(opts: ChatJsonOptions): Promise<T> {
   throwIfCancelled();
   const job = currentSignal();
   if (job) opts = { ...opts, signal: opts.signal ? AbortSignal.any([opts.signal, job]) : job };
-  const active = await activeCloud();
-  const cloud = active && opts.aux ? { ...active, model: AUX_MODELS[active.provider] } : active;
+  // admin console · Agents: the agent's own model when one is chosen, else the selected (or aux) model
+  const agent = opts.agent ?? agentForPurpose(opts.purpose);
+  const cloud = await llmTarget(agent, !!opts.aux);
+  const model = cloud ? cloud.model : LLM_MODEL.split(/[\\/]/).pop() || "local";
+  const call = () => chatJsonOn<T>(cloud, model, opts);
+  if (!agent) return call();
+  return withUsage({ agent }, () => traced({ agent, kind: "llm", provider: cloud?.provider ?? "local", model }, call));
+}
+
+async function chatJsonOn<T>(cloud: Awaited<ReturnType<typeof llmTarget>>, model: string, opts: ChatJsonOptions): Promise<T> {
+  const job = currentSignal();
   // admin console: a model turned off, or a token limit reached, stops the call (the agents fall back without the model)
-  await adminGate(cloud ? cloud.provider : "local", cloud ? cloud.model : LLM_MODEL.split(/[\\/]/).pop() || "local");
+  await adminGate(cloud ? cloud.provider : "local", model);
   if (cloud) return cloudChatJson<T>(cloud, opts);
+  // llama.cpp reuses the longest matching prefix of the last prompt: the static part first is what makes it warm
+  opts = { ...opts, system: flattenSystem(opts.system) };
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS);
   let res: Response;
   state.inflight++;
@@ -218,7 +241,7 @@ export function parseJsonLoose<T>(text: string): T {
 }
 
 /** Same contract as chatJson, on Claude / ChatGPT (selected in the model settings). */
-async function cloudChatJson<T>(cloud: NonNullable<Awaited<ReturnType<typeof activeCloud>>>, opts: ChatJsonOptions): Promise<T> {
+async function cloudChatJson<T>(cloud: NonNullable<Awaited<ReturnType<typeof llmTarget>>>, opts: ChatJsonOptions): Promise<T> {
   const name = PROVIDER_NAME[cloud.provider];
   if (!cloud.apiKey) throw new LlmUnavailableError(`${name} is selected but no API key is set.`);
   const signal = opts.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS);
@@ -236,6 +259,7 @@ async function cloudChatJson<T>(cloud: NonNullable<Awaited<ReturnType<typeof act
     // key / billing / model problems show up in the status badge until a request succeeds again
     const reason = describeProviderError(e, cloud);
     if (reason) recordCloudResult({ ...cloud, apiKey: cloud.apiKey }, reason);
+    if ((e as { status?: number }).status === 429) throw new LlmRateLimitedError(`${name} is busy right now (rate limit). Nothing was changed: try again in a minute.`);
     if (isProviderUnavailable(e)) throw new LlmUnavailableError(`${name} is not available: ${reason ?? (e as Error).message}`);
     throw e;
   } finally {

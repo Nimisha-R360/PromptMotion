@@ -169,15 +169,16 @@ export async function getProject(id: string): Promise<Project | null> {
   };
 }
 
-export async function listProjects(limit = 50): Promise<ProjectSummary[]> {
+/** A user's projects (`owner` = their id), or those no account owns yet (`owner` = null: made before accounts, claimable). */
+export async function listProjects(owner: string | null, limit = 50): Promise<ProjectSummary[]> {
   const rows = await query<ProjectRow & { slide_count: number; approved_count: number }>(
     `SELECT p.id, p.title, p.mode, p.stage, p.theme, p.updated_at,
             COUNT(s.id) AS slide_count,
             COUNT(s.id) FILTER (WHERE s.status = 'approved') AS approved_count
      FROM projects p LEFT JOIN slides s ON s.project_id = p.id
-     WHERE p.deleted_at IS NULL
+     WHERE p.deleted_at IS NULL AND p.user_id IS NOT DISTINCT FROM $2
      GROUP BY p.id ORDER BY p.updated_at DESC LIMIT $1`,
-    [limit],
+    [limit, owner],
   );
   return rows.map((r) => ({
     id: r.id,
@@ -222,16 +223,17 @@ export async function purgeExpiredBin(): Promise<string[]> {
 }
 
 /** The videos in the Bin, most recently deleted first. */
-export async function listBin(limit = 200): Promise<BinItem[]> {
+/** The user's deleted videos (restorable until purge_at). */
+export async function listBin(userId: string, limit = 200): Promise<BinItem[]> {
   const rows = await query<ProjectRow & { slide_count: number; approved_count: number; deleted_at: string; purge_at: string }>(
     `SELECT p.id, p.title, p.mode, p.stage, p.theme, p.updated_at, p.deleted_at,
             p.deleted_at + make_interval(days => $2) AS purge_at,
             COUNT(s.id) AS slide_count,
             COUNT(s.id) FILTER (WHERE s.status = 'approved') AS approved_count
      FROM projects p LEFT JOIN slides s ON s.project_id = p.id
-     WHERE p.deleted_at IS NOT NULL
+     WHERE p.deleted_at IS NOT NULL AND p.user_id = $3
      GROUP BY p.id ORDER BY p.deleted_at DESC LIMIT $1`,
-    [limit, BIN_DAYS],
+    [limit, BIN_DAYS, userId],
   );
   return rows.map((r) => ({
     id: r.id,

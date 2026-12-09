@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { apiError, sse } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { startJob } from "@/lib/jobs";
 import { getProject } from "@/lib/data/projects";
 import { voiceSlide, voiceVideo } from "@agents/actions";
@@ -20,6 +21,9 @@ const Body = z.object({
 /** Make voiceovers (write narration with the AI where missing, record it with the local voice) — streamed as SSE. */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   if (!voiceoverLanguageOk(project.options.language)) return apiError(409, "unsupported_language", `The voice speaks English only, and this video is in ${project.options.language}.`);

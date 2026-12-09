@@ -11,6 +11,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { recordVideo } from "@/lib/mp4/record";
+import { signProjectView } from "@/lib/signed";
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => argv.includes(`--${name}`);
@@ -32,7 +33,9 @@ async function main() {
   const draft = flag("draft");
   const origin = (option("origin") ?? process.env.RECORD_ORIGIN ?? "http://127.0.0.1:3001").replace(/\/$/, "");
 
-  const res = await fetch(`${origin}/api/projects/${encodeURIComponent(id)}`).catch(() => null);
+  // the server lets this project be viewed with a short-lived signed token (no user session on the command line)
+  const view = await signProjectView(id, 6 * 3600);
+  const res = await fetch(`${origin}/api/projects/${encodeURIComponent(id)}?view=${encodeURIComponent(view)}`).catch(() => null);
   if (!res?.ok) {
     console.error(!res ? `Can't reach the server at ${origin}. Is it running (npm run dev)?` : res.status === 404 ? `No project with id ${id}.` : `The server answered ${res.status}.`);
     return 1;
@@ -40,7 +43,7 @@ async function main() {
   const project = (await res.json()) as { title: string };
   const name = (project.title.replace(/[^\w\- ]+/g, "").trim().replace(/\s+/g, "-").toLowerCase() || "video") + (draft ? "-draft" : "");
   const out = path.resolve(option("out") ?? path.join(process.env.DATA_DIR ?? path.join(process.cwd(), "data"), "exports", id, `${name}.mp4`));
-  const query = new URLSearchParams({ record: "1", ...(draft ? {} : { approved: "1" }), ...(flag("no-captions") ? { captions: "0" } : {}) });
+  const query = new URLSearchParams({ record: "1", view, ...(draft ? {} : { approved: "1" }), ...(flag("no-captions") ? { captions: "0" } : {}) });
 
   const ac = new AbortController();
   for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"] as const)

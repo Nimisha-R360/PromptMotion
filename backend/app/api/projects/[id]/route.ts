@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { blockedReason } from "@agents/moderation";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
+import { denyProject } from "@/lib/access";
+import { denyProjectView, withViewCookie } from "@/lib/signed";
 import { getProject, moveProjectToBin, setMediaModels, setOutputMode, setVoiceover, updateProject } from "@/lib/data/projects";
 import { isMediaModelEnabled } from "@/lib/admin/catalog";
 import { cancelJob } from "@/lib/jobs";
@@ -13,10 +15,14 @@ import { MOODS, OUTPUT_MODES } from "@/lib/types";
 export const runtime = "nodejs";
 type Ctx = { params: Promise<{ id: string }> };
 
-export async function GET(_req: Request, { params }: Ctx) {
-  const project = await getProject((await params).id);
+export async function GET(req: Request, { params }: Ctx) {
+  const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts); read-only, also with a signed view token
+  const { denied, setCookie } = await denyProjectView(req, id);
+  if (denied) return denied;
+  const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
-  return NextResponse.json(project);
+  return withViewCookie(NextResponse.json(project), setCookie);
 }
 
 const PatchBody = z.object({
@@ -36,6 +42,9 @@ const PatchBody = z.object({
 
 export async function PATCH(req: Request, { params }: Ctx) {
   const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   if (!(await getProject(id))) return apiError(404, "not_found", "Project not found");
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
@@ -62,8 +71,11 @@ export async function PATCH(req: Request, { params }: Ctx) {
 }
 
 /** Delete: the video moves to the Bin (restorable for 30 days, then removed for good — see /api/bin). */
-export async function DELETE(_req: Request, { params }: Ctx) {
+export async function DELETE(req: Request, { params }: Ctx) {
   const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   if (!(await moveProjectToBin(id))) return apiError(404, "not_found", "Project not found");
   // work the AI was doing on it stops
   await cancelJob(id).catch(() => false);

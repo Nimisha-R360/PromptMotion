@@ -1,22 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTheme } from "next-themes";
 import {
   ArrowRight,
-  ChartColumn,
   Clapperboard,
   Film,
-  GraduationCap,
   House,
   LayoutGrid,
-  Lightbulb,
   Loader2,
   LogOut,
   Moon,
   Plus,
-  Rocket,
   Search,
-  Smartphone,
-  Sparkles,
   ShieldCheck,
   Sun,
   Trash2,
@@ -27,14 +21,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { PanelShell } from "@/components/studio/tool-rail";
 import { api, type Registry } from "@/lib/api";
 import type { Session } from "@/lib/auth";
 import { cn } from "@/lib/utils";
 import type { FilmKind } from "@backend/lib/film/types";
 import { NewChooser, filmKindOf } from "./make-kind";
-import { TEMPLATES, type StartOptions, type TemplateId } from "@backend/lib/start-options";
+import type { StartOptions } from "@backend/lib/start-options";
 import type { Category } from "@backend/runtime/types";
 
 /** What the home rail can hand to the app: open a video, start one, open the videos page or the library on a search. */
@@ -47,22 +40,19 @@ export interface HomeRailActions {
   onOpenVideos: () => void;
   /** open the Bin page (deleted videos, kept 30 days) */
   onOpenBin: () => void;
-  /** go to /templates (home with the templates panel open) */
-  onOpenTemplates: () => void;
   /** open the Characters page (reusable characters); without it the rail has no Characters button */
   onOpenCharacters?: () => void;
   /** a new AI picture or AI video; when given, "New" first asks which of the three to make (slides, image, video) */
   onNewAi?: (kind: FilmKind) => void;
 }
 
-type HomePanel = "library" | "templates";
+type HomePanel = "library";
 /** rail items: Videos and Bin are pages of their own (like the full Library), the others open a quick panel */
 type RailItem = HomePanel | "videos" | "bin" | "characters";
 
 const ITEMS: { id: RailItem; label: string; icon: LucideIcon }[] = [
   { id: "videos", label: "Videos", icon: Film },
   { id: "library", label: "Library", icon: LayoutGrid },
-  { id: "templates", label: "Templates", icon: Sparkles },
   { id: "characters", label: "Characters", icon: UsersRound },
   { id: "bin", label: "Bin", icon: Trash2 },
 ];
@@ -85,28 +75,21 @@ export function HomeRail({
   onSignOut,
 }: {
   /** the page the rail sits beside: Home, Videos, Library, an open AI picture set or AI video (part of Home), or the Studio's start screen */
-  page: "home" | "videos" | "library" | "templates" | "studio" | "bin" | "characters" | "films";
+  page: "home" | "videos" | "library" | "studio" | "bin" | "characters" | "films";
   session: Session;
   actions: HomeRailActions;
   onHome: () => void;
   onStudio: () => void;
   onSignOut: () => void;
 }) {
-  // /templates is the templates panel open (over home); any other page starts with the panels closed
-  const [panel, setPanelState] = useState<HomePanel | null>(page === "templates" ? "templates" : null);
+  // every page starts with the panels closed
+  const [panel, setPanelState] = useState<HomePanel | null>(null);
   const [lastPage, setLastPage] = useState(page);
   if (page !== lastPage) {
     setLastPage(page);
-    setPanelState(page === "templates" ? "templates" : null);
+    setPanelState(null);
   }
-  /** open / close a panel: the templates panel has its own route (/templates), so it opens and closes by navigating */
-  const setPanel = (next: HomePanel | null) => {
-    if (next === "templates" && page !== "templates") actions.onOpenTemplates();
-    else if (next !== "templates" && page === "templates") {
-      onHome();
-      if (next) setPanelState(next);
-    } else setPanelState(next);
-  };
+  const setPanel = (next: HomePanel | null) => setPanelState(next);
   const { resolvedTheme, setTheme } = useTheme();
   const dark = resolvedTheme === "dark";
   // "New": slides, an image or a video?
@@ -118,14 +101,13 @@ export function HomeRail({
 
   useEffect(() => {
     if (!panel) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && (page === "templates" ? onHome() : setPanelState(null));
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setPanelState(null);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [panel, page, onHome]);
+  }, [panel]);
 
   const view: Record<HomePanel, { title: string; subtitle?: string; body: React.ReactNode }> = {
     library: { title: "Library", subtitle: "components", body: <LibraryPanel onSearch={actions.onSearchLibrary} /> },
-    templates: { title: "Templates", subtitle: "start a video", body: <TemplatesPanel onStart={actions.onStart} /> },
   };
 
   return (
@@ -323,83 +305,6 @@ function LibraryPanel({ onSearch }: { onSearch: (query: string) => void }) {
           Open the full library <ArrowRight />
         </Button>
       </div>
-    </div>
-  );
-}
-
-const TEMPLATE_ICON: Record<TemplateId, LucideIcon> = { lesson: GraduationCap, explainer: Lightbulb, launch: Rocket, reel: Smartphone, report: ChartColumn };
-
-function TemplatesPanel({ onStart }: { onStart: (start: { prompt: string; options?: StartOptions }) => void }) {
-  const [open, setOpen] = useState<TemplateId | null>(null);
-  const [prompt, setPrompt] = useState("");
-  const boxRef = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    if (open) boxRef.current?.focus();
-  }, [open]);
-  const start = (id: TemplateId) => {
-    if (prompt.trim().length < 3) return;
-    onStart({ prompt: prompt.trim(), options: { template: id } });
-  };
-
-  return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-2 [scrollbar-width:thin]">
-      <p className="px-3 pt-1 pb-2 text-xs text-muted-foreground">Pick a kind of video, describe it, and the AI director plans the slides.</p>
-      <ul className="flex flex-col gap-1">
-        {TEMPLATES.map((t) => {
-          const Icon = TEMPLATE_ICON[t.id];
-          const on = open === t.id;
-          return (
-            <li key={t.id} className={cn("rounded-lg border border-transparent transition-colors", on && "border-border bg-accent/40")}>
-              <button
-                aria-expanded={on}
-                onClick={() => {
-                  setOpen(on ? null : t.id);
-                  setPrompt("");
-                }}
-                className="flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-              >
-                <span className={cn("mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-md bg-muted", on && "bg-primary/15 text-primary")}>
-                  <Icon className="size-4" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-sm font-medium">{t.name}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {t.description} · {t.slides} slides
-                  </span>
-                </span>
-              </button>
-              {on && (
-                <form
-                  className="flex flex-col gap-2 px-3 pb-3"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    start(t.id);
-                  }}
-                >
-                  <Textarea
-                    ref={boxRef}
-                    rows={3}
-                    value={prompt}
-                    onChange={(e) => setPrompt(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.shiftKey) {
-                        e.preventDefault();
-                        start(t.id);
-                      }
-                    }}
-                    placeholder={t.placeholder}
-                    aria-label={`What is your ${t.name.toLowerCase()} about?`}
-                    className="min-h-0 resize-none text-sm"
-                  />
-                  <Button type="submit" size="sm" disabled={prompt.trim().length < 3}>
-                    <Sparkles /> Plan my video
-                  </Button>
-                </form>
-              )}
-            </li>
-          );
-        })}
-      </ul>
     </div>
   );
 }

@@ -1,6 +1,6 @@
 import { COMPONENTS, componentsByCategory } from "@backend/runtime/registry";
 import { DATA_RULE } from "@agents/injection";
-import { LAYOUTS, LAYOUT_INFO, SLOT_CATEGORY, STYLES, STYLE_INFO, type Layout, type Slot } from "@backend/runtime/types";
+import { LAYOUTS, LAYOUT_INFO, SLOT_CATEGORY, STYLES, STYLE_INFO, VISUAL_INFO, VISUAL_KINDS, type Layout, type Slot } from "@backend/runtime/types";
 import { THEMES } from "@backend/runtime/themes";
 import { MOODS } from "@backend/lib/types";
 
@@ -54,6 +54,24 @@ function contentProps(layout: Layout): Record<string, unknown> {
       return { body: str, subtitle: str };
     case "showcase":
       return { subtitle: str };
+    case "visual":
+      return {
+        subtitle: str,
+        visual: {
+          type: "object",
+          properties: {
+            kind: { type: "string", enum: [...VISUAL_KINDS] },
+            subject: str,
+            parts: {
+              type: "array",
+              items: { type: "object", properties: { label: str, text: str }, required: ["label", "text"] },
+              minItems: 2,
+              maxItems: 6,
+            },
+          },
+          required: ["kind", "subject", "parts"],
+        },
+      };
   }
 }
 
@@ -153,9 +171,15 @@ WRITING RULES
 - Card/step headings max 4 words; text max 14 words.
 - "note": ONE short sentence (max 15 words) telling the user what you changed or chose.
 - "duration": seconds, 5-9 (more content = longer).
+- Visual parts: "label" max 4 words (the part's name); "text" ONE plain sentence (max 22 words) a student can understand, saying what the part is or does.
 
 LAYOUTS
 ${LAYOUTS.map((l) => `- ${l}: ${LAYOUT_INFO[l]}`).join("\n")}
+
+VISUALS (layout "visual", field "visual") — draw the SUBJECT itself, animated, and explain its parts one by one:
+${VISUAL_KINDS.map((k) => `- ${k}: ${VISUAL_INFO[k]}`).join("\n")}
+Use a visual whenever a slide is about a physical thing, a structure, a cycle or a process — showing it teaches better than bullets.
+For atom and molecule the app fills in the exact numbers (protons, neutrons, shells, bonds): just name the element or formula.
 
 VISUAL STYLES (field "style" — the static look of cards, background and type)
 ${STYLES.map((st) => `- ${st}: ${STYLE_INFO[st]}`).join("\n")}

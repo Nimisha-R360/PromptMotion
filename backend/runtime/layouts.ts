@@ -1,7 +1,7 @@
 import { LAYOUTS, type Layout, type SlideSpec, type Slot } from "./types";
 
 /** Layouts sharing the same content shape — the designer may switch within a group freely. */
-export type Group = "text" | "list" | "data" | "items" | "quote" | "showcase";
+export type Group = "text" | "list" | "data" | "items" | "quote" | "showcase" | "visual";
 export const LAYOUT_GROUP: Record<Layout, Group> = {
   hero: "text",
   closing: "text",
@@ -14,6 +14,7 @@ export const LAYOUT_GROUP: Record<Layout, Group> = {
   timeline: "items",
   quote: "quote",
   showcase: "showcase",
+  visual: "visual",
 };
 export const GROUP_LAYOUTS = (g: Group) => LAYOUTS.filter((l) => LAYOUT_GROUP[l] === g);
 
@@ -21,6 +22,8 @@ export const GROUP_LAYOUTS = (g: Group) => LAYOUTS.filter((l) => LAYOUT_GROUP[l]
 export function slotsFor(layout: Layout): Slot[] {
   // a remocn scene fills the slide; only the title, backdrop and transition are animated around it
   if (layout === "showcase") return ["title", "scene", "background", "transition"];
+  // a drawn visual is the slide's motion: the title and explanation enter, a calm background, a transition
+  if (layout === "visual") return ["title", "body", "background", "transition"];
   const g = LAYOUT_GROUP[layout];
   const slots: Slot[] = ["title", "body"];
   if (layout === "chart") slots.push("chart");

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireUserOrAdmin } from "@/lib/access";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { checkStockKey, getStockSettings, publicStockSettings, saveStockSettings, STOCK_PROVIDERS, type StockProvider } from "@/lib/stock";
@@ -7,7 +8,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /** Stock videos (Pixabay / Pexels): which library is used, whether keys are set (never the keys), auto-pick on/off. */
-export async function GET() {
+export async function GET(req: Request) {
+  const denied = await requireUserOrAdmin(req);
+  if (denied) return denied;
   return NextResponse.json(publicStockSettings(await getStockSettings()));
 }
 
@@ -19,6 +22,8 @@ const PatchBody = z.object({
 });
 
 export async function PATCH(req: Request) {
+  const denied = await requireUserOrAdmin(req);
+  if (denied) return denied;
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const { provider, apiKey, auto } = parsed.data;

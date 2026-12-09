@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { denyFilm } from "@/lib/access";
 import { z } from "zod";
 import { blockedReason } from "@agents/moderation";
 import { apiError } from "@/lib/api";
@@ -13,8 +14,11 @@ export const dynamic = "force-dynamic";
 type Ctx = { params: Promise<{ id: string }> };
 
 /** the film with everything made for it; unfinished tasks are picked up again (after a server restart) */
-export async function GET(_req: Request, { params }: Ctx) {
+export async function GET(req: Request, { params }: Ctx) {
   const { id } = await params;
+  // API layer: a film is only for its owner (lib/access.ts)
+  const access = await denyFilm(req, id);
+  if (access instanceof Response) return access;
   await resumeFilm(id);
   const film = await getFilm(id);
   if (!film) return apiError(404, "not_found", "Film not found");
@@ -65,6 +69,9 @@ const PatchBody = z.object({
 
 export async function PATCH(req: Request, { params }: Ctx) {
   const { id } = await params;
+  // API layer: a film is only for its owner (lib/access.ts)
+  const access = await denyFilm(req, id);
+  if (access instanceof Response) return access;
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const p = parsed.data;
@@ -89,8 +96,11 @@ export async function PATCH(req: Request, { params }: Ctx) {
   return NextResponse.json(film);
 }
 
-export async function DELETE(_req: Request, { params }: Ctx) {
+export async function DELETE(req: Request, { params }: Ctx) {
   const { id } = await params;
+  // API layer: a film is only for its owner (lib/access.ts)
+  const access = await denyFilm(req, id);
+  if (access instanceof Response) return access;
   if (!(await deleteFilm(id))) return apiError(404, "not_found", "Film not found");
   return new Response(null, { status: 204 });
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireUserOrAdmin } from "@/lib/access";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { teamSpend } from "@/lib/film/data";
@@ -25,7 +26,9 @@ async function status() {
   return { hasKey: !!key, source, credits, error, spent: await teamSpend() };
 }
 
-export async function GET() {
+export async function GET(req: Request) {
+  const denied = await requireUserOrAdmin(req);
+  if (denied) return denied;
   return NextResponse.json(await status());
 }
 
@@ -35,6 +38,8 @@ const PatchBody = z.object({
 });
 
 export async function PATCH(req: Request) {
+  const denied = await requireUserOrAdmin(req);
+  if (denied) return denied;
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const apiKey = parsed.data.apiKey.trim();

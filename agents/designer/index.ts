@@ -10,6 +10,7 @@ import { DESIGNER_SYSTEM, GROUP_LAYOUTS, LAYOUT_GROUP, designOnlySchema, outline
 import { compatibleLayouts, engineForIndex, normalizeSpec, pickAnimations } from "./normalize";
 import { MAX_SLIDES, MIN_SLIDES, startOptionsBrief, type StartOptions } from "@backend/lib/start-options";
 import type { DesignerMemory } from "@agents/memory/context";
+import { TEACHING_RE, inferVisual } from "./visual";
 
 /** The user's remembered preferences and rules (agent memory), as prompt lines. */
 const memoryLines = (memory?: DesignerMemory) =>
@@ -61,7 +62,12 @@ export async function generateOutline(
     ...startOptionsBrief(opts, "outline", count),
     feedback && prev ? `\nCURRENT OUTLINE:\n${neutralise(prev)}\n\n${dataBlock("USER FEEDBACK ON THE OUTLINE", feedback)}\nRewrite the outline applying the feedback.` : "",
     `\nPlan the video as an outline of ${count ? `exactly ${count}` : "3-7"} slides. Slide 1 should be "hero", the last slide "closing".`,
-    `Choose layouts that fit each message (stats/chart/big-number for numbers, cards/timeline for features or steps, quote for testimonials).`,
+    `Choose layouts that fit each message (stats/chart/big-number for numbers, cards/timeline for features or steps, quote for testimonials, visual to draw and explain a physical thing, structure, cycle or process).`,
+    ...(TEACHING_RE.test(project.prompt)
+      ? [
+          `This is a LESSON: teach by showing. Every middle slide about a thing, a structure, a cycle or a process uses layout "visual" — the subject is drawn, animated and explained part by part (an atom, a molecule, the solar system, the water cycle, the layers of the earth, the parts of a cell, a process). Use plain words for the class level.`,
+        ]
+      : []),
     `"goal" = what the slide must communicate, including the concrete facts/numbers from the request.`,
     `Pick a visual theme id${opts.mood ? "" : " and a mood"} that suit the topic. Theme ids are only visual styles: never mention them in titles or goals.`,
     `Theme ids: ${themeIds.join(", ")}.`,
@@ -97,6 +103,20 @@ export async function generateOutline(
       ...(plan.footage && cleanFootage(s.footage) ? { footage: cleanFootage(s.footage) } : {}),
     }));
     if (briefs.length < 2) throw new Error("outline too short");
+    // a lesson shows its subject: middle slides whose words name something drawable become visual slides
+    // (a small model often falls back to bullets); number slides keep their charts
+    // … and a lesson whose request gives no numbers gets no number slides (a small model fills them with made-up
+    // figures): they show the subject, or become cards
+    if (TEACHING_RE.test(project.prompt)) {
+      const hasNumbers = /\d/.test(project.prompt.replace(/\b(class|grade|std\.?|standard|year)\s*\d{1,2}\b/gi, ""));
+      briefs.forEach((b, i) => {
+        if (i === 0 || i === briefs.length - 1) return;
+        const data = LAYOUT_GROUP[b.layout as Layout] === "data";
+        if (data && hasNumbers) return;
+        if (inferVisual(`${b.title} ${b.goal ?? ""}`, i)) b.layout = "visual";
+        else if (data) b.layout = "cards";
+      });
+    }
     placeMediaInOutline(briefs, media, slides.map((s) => Number(s.media) || 0));
     return {
       title: out.title?.trim() || project.title,
@@ -195,6 +215,7 @@ const LAYOUT_KEYWORDS: [RegExp, Layout][] = [
   [/\b(quote|testimonial)\b/i, "quote"],
   [/\b(image|picture|photo|split)\b/i, "split-image"],
   [/\b(showcase|mockup|mock-up|app ui|product demo|ui scene|remocn scene)\b/i, "showcase"],
+  [/\b(diagram|visuali[sz]e|visual|draw|illustrat\w*|model of|show (me )?(the|an?) (atom|molecule|cell|planet|cycle|structure))\b/i, "visual"],
   [/\b(bullet|bullets|list)\b/i, "title-bullets"],
   [/\b(hero|cover|title slide)\b/i, "hero"],
   [/\b(closing|thank you|cta|call to action|ending)\b/i, "closing"],
@@ -237,7 +258,15 @@ export type DesignContext = Pick<Project, "title" | "mood" | "theme" | "options"
   slides: Pick<Slide, "brief" | "spec" | "revision">[];
 };
 
-export async function generateSlide(project: DesignContext, index: number, feedback: string | undefined, onProgress?: Progress, memory?: DesignerMemory): Promise<SlideResult> {
+export async function generateSlide(
+  project: DesignContext,
+  index: number,
+  feedback: string | undefined,
+  onProgress?: Progress,
+  memory?: DesignerMemory,
+  /** backdrop: an image / video plays full-frame behind the slide (Image / Video output, or a background video) */
+  opts: { backdrop?: "image" | "video" } = {},
+): Promise<SlideResult> {
   const slide = project.slides[index];
   const brief = { ...slide.brief };
   const total = project.slides.length;
@@ -306,16 +335,27 @@ export async function generateSlide(project: DesignContext, index: number, feedb
       `Write and design slide ${index + 1} of ${total}. Layout: ${brief.layout}. Title idea: "${brief.title}". Goal: ${brief.goal ?? "-"}.`,
       `Write the slide content (use concrete, specific facts from the request), then pick animation components for each slot.`,
     );
+    if (brief.layout === "visual") {
+      const hint = inferVisual(`${brief.title} ${brief.goal ?? ""} ${feedback ?? ""}`, index);
+      ask.push(
+        `This is a VISUAL slide: the subject is drawn and animated, and each part is explained in turn. ` +
+          (hint ? `Draw kind "${hint.kind}"${hint.subject ? ` with subject "${hint.subject}"` : ""}. ` : `Choose the kind that shows this slide's subject. `) +
+          `Write 3-6 parts in a sensible order, each with a short name and one plain sentence for ${/\b(class|grade)\s*\d/i.test(project.prompt) ? "this class" : "the audience"}. The subtitle is one short line introducing the picture.`,
+      );
+    }
   }
   ask.push(`Engine focus for this slide: use ${ENGINE_NAME[prefer]} for at least two slots and mix in the others.`);
 
   // remocn: a short list of relevant components per slot (the full registry is far too large for the prompt)
-  const used = new Set(allowed.flatMap(slotsFor));
+  // (not on a visual slide: the drawing is its motion, and a small model copies the effects' sample text as content)
+  const used = new Set(brief.layout === "visual" && !brief.locked ? [] : allowed.flatMap(slotsFor));
   const query = [project.prompt, brief.title, brief.goal, brief.subtitle, feedback].filter(Boolean).join(" ");
   const extra: ExtraIds = {};
   const lines: string[] = [];
   for (const [slot, limit] of [["title", 4], ["background", 4], ["decor", 2], ["scene", 6]] as [Slot, number][]) {
     if (!used.has(slot)) continue;
+    // the backdrop covers the animated background: no point offering background effects
+    if (slot === "background" && opts.backdrop) continue;
     const picks = remocnCandidates({
       category: SLOT_CATEGORY[slot],
       query,
@@ -334,6 +374,12 @@ export async function generateSlide(project: DesignContext, index: number, feedb
     ask.push(`REMOCN COMPONENTS you may also use (React/Remotion, from remocn.dev):\n${lines.join("\n")}`);
     if (/\bremocn\b/i.test(`${feedback ?? ""} ${project.prompt ?? ""}`)) ask.push(`The user asked for remocn: use REMOCN COMPONENTS for every slot that has one.`);
   }
+  if (opts.backdrop)
+    ask.push(
+      `BACKGROUND: a ${opts.backdrop === "video" ? "video clip" : "photo"} fills the whole frame behind this slide: animations.background is not shown. ` +
+        `Put the motion in the layers on top of it: a strong title effect, text entrances, list and counter animations, and a light decor that frames the picture without covering it. ` +
+        `Prefer the glass or outline style so the picture shows through, and keep the text short.`,
+    );
   if (brief.image && mediaInfo)
     ask.push(
       video
@@ -373,7 +419,8 @@ export async function generateSlide(project: DesignContext, index: number, feedb
       system: DESIGNER_SYSTEM,
       user: `${context}\n\n${ask.join("\n")}`,
       schema: editText ? designOnlySchema(allowed, true, extra) : brief.locked ? designOnlySchema(allowed, false, extra) : slideSchema(brief.layout as Layout, extra),
-      maxTokens: editText ? 550 : brief.locked ? 350 : 750,
+      // a visual's explained parts need room
+      maxTokens: editText ? 550 : brief.locked ? 350 : brief.layout === "visual" ? 1000 : 750,
       temperature: editText ? 0.4 : feedback ? 0.85 : 0.7,
       onProgress: (tokens) => onProgress?.({ tokens, stage: "slide" }),
     });

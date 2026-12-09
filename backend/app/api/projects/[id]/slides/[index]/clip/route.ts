@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { apiError, sse } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
 import { ActionError, generateMedia } from "@agents/actions";
@@ -20,6 +21,9 @@ type Ctx = { params: Promise<{ id: string; index: string }> };
  */
 export async function POST(req: Request, { params }: Ctx) {
   const { id, index: idxStr } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const index = Number(idxStr);
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");

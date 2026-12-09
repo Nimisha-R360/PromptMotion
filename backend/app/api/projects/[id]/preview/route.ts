@@ -2,6 +2,7 @@ import { apiError } from "@/lib/api";
 import { composeHtml } from "@/lib/compose";
 import { getProject } from "@/lib/data/projects";
 import { buildVideoSpec } from "@/lib/video";
+import { denyProjectView, withViewCookie } from "@/lib/signed";
 
 export const runtime = "nodejs";
 
@@ -13,6 +14,9 @@ export const runtime = "nodejs";
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // the studio's iframe (session cookie) or the MP4 recorder (signed view token, then a cookie for the media it loads)
+  const { denied, setCookie } = await denyProjectView(req, id);
+  if (denied) return denied;
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   const sp = new URL(req.url).searchParams;
@@ -28,5 +32,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   });
   if (!spec) return apiError(404, "not_found", scope === "approved" ? "No approved slides yet: approve at least one slide (or record the draft)" : "Nothing designed yet");
   if (record) Object.assign(spec, { record: true, autoplay: false, loop: false, focus: undefined, captions: spec.captions && sp.get("captions") !== "0" });
-  return new Response(composeHtml(spec), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+  return withViewCookie(
+    new Response(composeHtml(spec), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } }),
+    setCookie,
+  );
 }

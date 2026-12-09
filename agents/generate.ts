@@ -6,8 +6,9 @@ import { kieGenerate, kieKey } from "@agents/generators/kie";
 export { GenerationError, type MediaKind, type MediaRequest, type MediaResult, type MediaProgress, type AspectRatio } from "@agents/generators/common";
 
 /**
- * Generation services (architecture diagram ⑦): one entry point for the image and video agents. The Director and its
- * helpers (Qwen / cloud LLM) decide and write; these only turn a written shot prompt into media.
+ * Generation services (architecture diagram ⑦): the provider behind the model gateway (agents/gateway/media.ts) — the
+ * image and video agents reach it only through the gateway. The services decide and write; this only turns a compiled
+ * shot prompt into media.
  *
  *   image + video: Kie.ai (agents/generators/kie.ts), with the model the project picked (or the default)
  */

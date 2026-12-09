@@ -42,17 +42,18 @@ const ROUTES: Record<MediaKind, Record<string, Route>> = {
       model: "kling-4-0/image",
       input: (r) => ({ prompt: r.prompt, aspect_ratio: pickAspect(r.aspect, ["9:16", "2:3", "3:4", "1:1", "4:3", "3:2", "16:9", "21:9"]), resolution: "2k", mode: "default", count: 1 }),
     },
+    // image edit / follow a picture: the source picture(s) go in image_input (image_urls on the Lite model)
     "nano-banana-2.1": {
       model: "nano-banana-2-1",
-      input: (r) => ({ prompt: r.prompt, aspect_ratio: pickAspect(r.aspect, NB_ASPECTS), resolution: "1K", output_format: "png" }),
+      input: (r) => ({ prompt: r.prompt, ...(r.imageUrls?.length ? { image_input: r.imageUrls.slice(0, 8) } : {}), aspect_ratio: pickAspect(r.aspect, NB_ASPECTS), resolution: "1K", output_format: "png" }),
     },
     "nano-banana-2": {
       model: "nano-banana-2",
-      input: (r) => ({ prompt: r.prompt, aspect_ratio: pickAspect(r.aspect, NB_ASPECTS), resolution: "1K", output_format: "png" }),
+      input: (r) => ({ prompt: r.prompt, ...(r.imageUrls?.length ? { image_input: r.imageUrls.slice(0, 8) } : {}), aspect_ratio: pickAspect(r.aspect, NB_ASPECTS), resolution: "1K", output_format: "png" }),
     },
     "nano-banana-2-lite": {
       model: "nano-banana-2-lite",
-      input: (r) => ({ prompt: r.prompt, aspect_ratio: pickAspect(r.aspect, NB_ASPECTS) }),
+      input: (r) => ({ prompt: r.prompt, ...(r.imageUrls?.length ? { image_urls: r.imageUrls.slice(0, 8) } : {}), aspect_ratio: pickAspect(r.aspect, NB_ASPECTS) }),
     },
   },
   video: {
@@ -68,8 +69,12 @@ const ROUTES: Record<MediaKind, Record<string, Route>> = {
       model: "veo-3-1",
       input: (r) => ({
         prompt: r.prompt,
-        model: "veo3_fast",
-        generation_type: "TEXT_2_VIDEO",
+        // the Quality tier costs ~4x the Fast one (backend/lib/media-models.ts)
+        model: r.quality === "quality" ? "veo3" : "veo3_fast",
+        // frames mode: the first (and optional last) frame, as on the film page (backend/lib/film/requests.ts)
+        ...(r.firstFrameUrl
+          ? { generation_type: "FIRST_AND_LAST_FRAMES_2_VIDEO", image_urls: [r.firstFrameUrl, ...(r.lastFrameUrl ? [r.lastFrameUrl] : [])] }
+          : { generation_type: "TEXT_2_VIDEO" }),
         aspect_ratio: pickAspect(r.aspect, ["16:9", "9:16"]),
         resolution: "720p",
         duration: nearest(r.seconds, [4, 6, 8], 8),
@@ -77,8 +82,20 @@ const ROUTES: Record<MediaKind, Record<string, Route>> = {
     },
     "gemini-omni-1.2-flash": {
       model: "google/gemini-omni-flash-1-2",
-      input: (r) => ({ prompt: r.prompt, duration: clamp(r.seconds, 3, 15, 6), aspect_ratio: pickAspect(r.aspect, ["16:9", "9:16"]), resolution: "720p" }),
+      input: (r) => ({ prompt: r.prompt, duration: clamp(r.seconds, 3, 15, 6), aspect_ratio: pickAspect(r.aspect, ["16:9", "9:16"]), resolution: "720p", ...(r.firstFrameUrl ? { first_frame_url: r.firstFrameUrl } : {}) }),
     },
+  },
+};
+
+/** Frames mode (a first frame given) on the models whose text route can't take one: their keyframe routes. */
+const FRAME_ROUTES: Record<string, Route> = {
+  "kling-4.0": {
+    model: "kling-4.0/keyframe-to-video",
+    input: (r) => ({ prompt: r.prompt, duration: clamp(r.seconds, 3, 30, 5), resolution: "720p", aspect_ratio: pickAspect(r.aspect, KLING_ASPECTS), first_frame_url: r.firstFrameUrl }),
+  },
+  "kling-4.0-flash": {
+    model: "kling-4.0/flash-keyframe-to-video",
+    input: (r) => ({ prompt: r.prompt, duration: clamp(r.seconds, 3, 20, 5), resolution: "720p", aspect_ratio: pickAspect(r.aspect, KLING_ASPECTS), first_frame_url: r.firstFrameUrl }),
   },
 };
 
@@ -101,7 +118,8 @@ const NOT_ON_KIE: Record<MediaKind, Record<string, string>> = {
  * The Kie request for a model: a known app model, or (for models added in the admin console) the id used as Kie's own
  * model id with the common inputs.
  */
-export function kieRoute(kind: MediaKind, modelId: string): Route {
+export function kieRoute(kind: MediaKind, modelId: string, req?: Pick<MediaRequest, "firstFrameUrl">): Route {
+  if (kind === "video" && req?.firstFrameUrl && FRAME_ROUTES[modelId]) return FRAME_ROUTES[modelId];
   const known = ROUTES[kind][modelId];
   if (known) return known;
   const why = NOT_ON_KIE[kind][modelId];
@@ -127,6 +145,9 @@ export async function kieKey(): Promise<string> {
   return key;
 }
 
+/** A problem with Kie.ai as a whole (unreachable, rate limit, maintenance): another model wouldn't do any better. */
+class KieGatewayError extends GenerationError {}
+
 /** Kie's body codes → a message for the user; `retryable` when the same request may work later */
 function kieError(code: number, msg: string | undefined): GenerationError {
   const detail = msg?.trim() ? `: ${msg.trim()}` : "";
@@ -139,11 +160,11 @@ function kieError(code: number, msg: string | undefined): GenerationError {
     case 422:
       return new GenerationError(`Kie.ai didn't accept the request${detail}`);
     case 429:
-      return new GenerationError("Kie.ai is rate-limiting requests right now.", true);
+      return new KieGatewayError("Kie.ai is rate-limiting requests right now.", true);
     case 433:
       return new GenerationError("This Kie.ai key has reached its usage limit.");
     case 455:
-      return new GenerationError("Kie.ai is under maintenance. Try again shortly.", true);
+      return new KieGatewayError("Kie.ai is under maintenance. Try again shortly.", true);
     case 505:
       return new GenerationError(`This model is turned off on Kie.ai${detail}`);
     case 501:
@@ -163,7 +184,7 @@ async function call<T>(key: string, path: string, init: RequestInit, signal?: Ab
     });
   } catch {
     if (signal?.aborted) throw new GenerationError("Stopped.");
-    throw new GenerationError("Can't reach Kie.ai.", true);
+    throw new KieGatewayError("Can't reach Kie.ai.", true);
   }
   const body = (await res.json().catch(() => null)) as { code?: number; msg?: string; data?: T } | null;
   const code = body?.code ?? res.status;
@@ -207,18 +228,60 @@ export function mp4Seconds(b: Buffer): number | undefined {
 
 const STAGE: Record<string, string> = { waiting: "queued", queuing: "queued", generating: "generating" };
 
-/** Generate one image or clip on Kie.ai. */
+/**
+ * Video models with a stand-in for when Kie can't run them: Kie's Veo 3.1 has been failing tasks on its side
+ * ("Internal Error, Please try again later", no credits charged; see agents/tests/kie-live.test.ts).
+ */
+const VIDEO_FALLBACK: Record<string, string> = { "veo-3.1": "kling-4.0-flash" };
+/** after a model fails this way, go straight to its fallback for a while instead of waiting ~1 min for it to fail again */
+const OUTAGE_MS = 10 * 60_000;
+const outageUntil = new Map<string, number>();
+
+/** the model's own failure on Kie's side (task failed, timed out): its fallback may work */
+const fallsBack = (e: unknown, signal: AbortSignal | undefined) =>
+  e instanceof GenerationError && e.retryable && !(e instanceof KieGatewayError) && !signal?.aborted;
+
+/**
+ * Generate one image or clip on Kie.ai. A video model with a fallback (VIDEO_FALLBACK) that fails on Kie's side is
+ * replaced by the fallback for this clip and for the next OUTAGE_MS; the result says so in `fallbackFrom`.
+ */
 export async function kieGenerate(kind: MediaKind, modelId: string, req: MediaRequest, onProgress?: ProgressFn): Promise<MediaResult> {
+  const fallback = kind === "video" ? VIDEO_FALLBACK[modelId] : undefined;
+  if (!fallback) return generateOnce(kind, modelId, req, onProgress);
+  const viaFallback = async () => ({ ...(await generateOnce(kind, fallback, { ...req, model: fallback }, onProgress)), fallbackFrom: modelId });
+  if ((outageUntil.get(modelId) ?? 0) > Date.now()) return viaFallback();
+  try {
+    return await generateOnce(kind, modelId, req, onProgress);
+  } catch (e) {
+    if (!fallsBack(e, currentSignal())) throw e;
+    outageUntil.set(modelId, Date.now() + OUTAGE_MS);
+    console.warn(`[kie] ${modelId} failed (${(e as Error).message}): using ${fallback} for the next ${OUTAGE_MS / 60_000} minutes`);
+    try {
+      return await viaFallback();
+    } catch (e2) {
+      if (!(e2 instanceof GenerationError)) throw e2;
+      throw new GenerationError(`${(e as Error).message} The fallback model ${fallback} failed too: ${e2.message}`, e2.retryable);
+    }
+  }
+}
+
+/** for tests: forget the models marked as failing */
+export function resetKieOutages() {
+  outageUntil.clear();
+}
+
+async function generateOnce(kind: MediaKind, modelId: string, req: MediaRequest, onProgress?: ProgressFn): Promise<MediaResult> {
   const key = await kieKey();
   if (!key) throw new GenerationError(`${kind === "image" ? "Image" : "Video"} generation needs a Kie.ai API key: set KIE_API_KEY or add it in the admin console.`);
-  const route = kieRoute(kind, modelId);
+  const route = kieRoute(kind, modelId, req);
   const signal = currentSignal();
   const started = Date.now();
   const run = { taskId: null as string | null, credits: 0 };
   try {
     const result = await runTask(kind, modelId, route, key, req, signal, started, run, onProgress);
     void recordMedia({ kind, model: modelId, taskId: run.taskId, status: "success", credits: run.credits, seconds: result.seconds, elapsedMs: result.elapsedMs });
-    return result;
+    // what kie.ai charged (0 when it didn't say): the take records it as its real cost
+    return run.credits > 0 ? { ...result, credits: run.credits } : result;
   } catch (e) {
     void recordMedia({
       kind,
@@ -287,11 +350,12 @@ async function runTask(
 /** Record one generation for the admin console (never fails the generation itself). */
 async function recordMedia(r: { kind: MediaKind; model: string; taskId: string | null; status: "success" | "failed" | "cancelled"; credits: number; seconds?: number; elapsedMs: number; error?: string }) {
   try {
-    const projectId = usageContext()?.projectId ?? null;
+    const ctx = usageContext();
+    const projectId = ctx?.projectId ?? null;
     await exec(
-      `INSERT INTO media_usage (kind, provider, model, task_id, status, credits, seconds, elapsed_ms, error, project_id, user_id)
-       VALUES ($1, 'kie', $2, $3, $4, $5, $6, $7, $8, $9, (SELECT user_id FROM projects WHERE id = $9))`,
-      [r.kind, r.model, r.taskId, r.status, r.credits, r.seconds ?? null, Math.round(r.elapsedMs), r.error?.slice(0, 500) ?? null, projectId],
+      `INSERT INTO media_usage (kind, provider, model, task_id, status, credits, seconds, elapsed_ms, error, project_id, user_id, service, agent)
+       VALUES ($1, 'kie', $2, $3, $4, $5, $6, $7, $8, $9, COALESCE($10::text, (SELECT user_id FROM projects WHERE id = $9)), $11, $12)`,
+      [r.kind, r.model, r.taskId, r.status, r.credits, r.seconds ?? null, Math.round(r.elapsedMs), r.error?.slice(0, 500) ?? null, projectId, ctx?.userId ?? null, ctx?.service ?? null, ctx?.agent ?? null],
     );
   } catch (e) {
     console.warn("[kie] couldn't record usage:", (e as Error).message);

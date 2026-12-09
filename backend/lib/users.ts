@@ -80,6 +80,12 @@ export async function signIn(emailIn: string, password: string, ip: string) {
   return startSession({ id: row.id, name: row.name, email: row.email });
 }
 
+/** When a session token ends (null: unknown or ended). */
+export async function sessionExpiry(token: string): Promise<string | null> {
+  if (!token) return null;
+  return (await one<{ expires_at: string }>(`SELECT expires_at FROM user_sessions WHERE token_hash = $1 AND expires_at > now()`, [sha256(token)]))?.expires_at ?? null;
+}
+
 export async function signOut(token: string) {
   if (token) await exec(`DELETE FROM user_sessions WHERE token_hash = $1`, [sha256(token)]);
 }
@@ -87,9 +93,25 @@ export async function signOut(token: string) {
 const bearer = (req: Request) => req.headers.get("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() ?? "";
 export const sessionToken = bearer;
 
+/**
+ * The session cookie: for what the browser loads by itself (preview iframe, media, export downloads), which can't send
+ * the Bearer header. HttpOnly (scripts can't read it), SameSite=Strict, scoped to /api, and accepted on GET / HEAD only,
+ * so it can never authorise a change (CSRF).
+ */
+export const SESSION_COOKIE = "pm_session";
+const cookieToken = (req: Request) => {
+  if (req.method !== "GET" && req.method !== "HEAD") return "";
+  const m = req.headers.get("cookie")?.match(new RegExp(`(?:^|;\\s*)${SESSION_COOKIE}=([^;]+)`));
+  return m ? decodeURIComponent(m[1]) : "";
+};
+const secure = () => (process.env.NODE_ENV === "production" ? "; Secure" : "");
+export const sessionCookie = (token: string, expiresAt: string) =>
+  `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/api; HttpOnly; SameSite=Strict; Max-Age=${Math.max(0, Math.round((new Date(expiresAt).getTime() - Date.now()) / 1000))}${secure()}`;
+export const clearSessionCookie = () => `${SESSION_COOKIE}=; Path=/api; HttpOnly; SameSite=Strict; Max-Age=0${secure()}`;
+
 /** The signed-in user of a request (null when it carries no valid session). */
 export async function userFromRequest(req: Request): Promise<PublicUser | null> {
-  const token = bearer(req);
+  const token = bearer(req) || cookieToken(req);
   if (!token) return null;
   return one<PublicUser>(
     `SELECT u.id, u.name, u.email FROM user_sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = $1 AND s.expires_at > now()`,

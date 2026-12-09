@@ -41,6 +41,7 @@ export const LAYOUTS = [
   "quote",
   "closing",
   "showcase",
+  "visual",
 ] as const;
 export type Layout = (typeof LAYOUTS)[number];
 
@@ -56,7 +57,40 @@ export const LAYOUT_INFO: Record<Layout, string> = {
   quote: "Large quotation (body) with author (subtitle)",
   closing: "Final call-to-action / thank-you slide",
   showcase: "Full-frame animated remocn scene (app UI, device mockup, terminal, chat, chart, logo or product reveal) with a short title",
+  visual:
+    "Drawn, animated, interactive model of the SUBJECT itself (an atom, a molecule, a solar system, a cycle, layers, labelled parts, a process) with each part explained in turn — for teaching / science / concept slides",
 };
+
+/**
+ * What a "visual" slide draws (runtime/visuals.ts): the subject itself, animated, with every part explained in turn
+ * (and on hover / click). The facts that must be right come from built-in tables (elements, molecules), so the
+ * model only names the subject.
+ */
+export const VISUAL_KINDS = ["atom", "molecule", "orbits", "cycle", "layers", "parts", "flow"] as const;
+export type VisualKind = (typeof VISUAL_KINDS)[number];
+export const VISUAL_INFO: Record<VisualKind, string> = {
+  atom: 'Bohr model of an atom: nucleus (protons + neutrons) and electrons orbiting in shells. "subject" = the element (e.g. "Carbon", "Na")',
+  molecule: 'atoms joined by bonds. "subject" = the formula (e.g. "H2O", "CO2", "CH4", "NaCl")',
+  orbits: 'bodies orbiting a centre (solar system, moon and earth). "subject" = the centre (e.g. "Sun"); parts = the orbiting bodies, inner to outer',
+  cycle: "stages in a loop with arrows (water cycle, life cycle, rock cycle, carbon cycle). parts = the stages in order",
+  layers: "nested layers from the inside out (layers of the earth, atmosphere, skin, cell wall). parts = the layers, innermost first",
+  parts: 'a centre with its labelled parts around it (parts of a cell, a plant, the eye, a computer). "subject" = the whole thing',
+  flow: "steps of a process from left to right with arrows (digestion, photosynthesis steps, how a bill becomes law). parts = the steps in order",
+};
+
+/** One explained part of a visual: shown on the drawing and explained in the side panel. */
+export interface VisualPart {
+  label: string;
+  text: string;
+}
+
+export interface Visual {
+  kind: VisualKind;
+  /** atom: element name / symbol · molecule: formula · orbits / parts: the centre · others: optional heading */
+  subject?: string;
+  /** the parts explained in turn (and on hover / click) */
+  parts: VisualPart[];
+}
 
 /** Per-slide visual treatment (cards, background tint, typography) — varies the look between slides. */
 export const STYLES = ["glass", "solid", "outline", "gradient", "editorial", "split"] as const;
@@ -110,6 +144,8 @@ export interface SlideSpec {
   fullFrame?: boolean;
   /** visual treatment; when omitted the player rotates styles by slide index */
   style?: SlideStyle;
+  /** "visual" layout: the subject drawn and animated, with its parts explained (runtime/visuals.ts) */
+  visual?: Visual;
   /** an Onda card drawn on this slide (runtime/cards.ts), filled with the slide's words */
   card?: string;
   /** what the voiceover says over this slide (written by the AI, editable) */
@@ -118,7 +154,7 @@ export interface SlideSpec {
   narrationEdited?: boolean;
   /** the spoken narration (made by the local voice model from `narration`) */
   voice?: SlideVoice;
-  /** a stock video playing full-screen behind the slide's text */
+  /** a video (stock, the user's own or generated) or a generated picture, full-screen behind the slide's text */
   backdrop?: Backdrop;
   /** what library components put on this slide replaced (Remove brings it back): the effect, and the slide's layout */
   replaced?: Partial<Record<Slot, { id?: string; layout: Layout }>>;
@@ -131,10 +167,13 @@ export interface SlideSpec {
 export interface Backdrop {
   /** the clip: `asset:<id>` in the project; a URL in the studio preview, a data URI in exported pages */
   src: string;
-  source: "pixabay" | "pexels" | "upload";
+  /** generated: made for this slide by the image / video agent (Image / Video output) */
+  source: "pixabay" | "pexels" | "upload" | "generated";
+  /** a picture or a video clip (missing: a video) */
+  kind?: "image" | "video";
   /** stock: the clip's id in its library (a clip isn't used twice in a video; Shuffle moves on from it). 0 for an upload */
   id: number;
-  /** stock: the words it was found with · upload: the file's name */
+  /** stock: the words it was found with · upload: the file's name · generated: what it shows (the slide's title) */
   query: string;
   /** stock: who filmed it, and the clip's page (credit) */
   by?: string;

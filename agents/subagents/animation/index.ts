@@ -23,12 +23,14 @@ export interface AnimationJob {
   /** what the user's memory says to prefer / avoid */
   memory?: DesignerMemory;
   onProgress?: Progress;
+  /** a generated / stock image or video plays full-frame behind the scene: the background slot is covered by it */
+  backdrop?: "image" | "video";
 }
 
 export type AnimationResult = SlideResult;
 
 export function runAnimationAgent(job: AnimationJob): Promise<AnimationResult> {
-  return generateSlide(job.context, job.index, job.feedback, job.onProgress, job.memory);
+  return generateSlide(job.context, job.index, job.feedback, job.onProgress, job.memory, { backdrop: job.backdrop });
 }
 
 /** A context with a single scene, for workflows that aren't a video project. */

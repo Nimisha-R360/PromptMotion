@@ -2,7 +2,7 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { ActionError } from "@agents/actions-error";
 import { chatJson } from "@agents/llm";
-import { activeCloud } from "@agents/llm-providers";
+import { llmTarget } from "@agents/agent-models";
 import type { SlideBrief } from "@backend/lib/types";
 import type { SlideSpec } from "@backend/runtime/types";
 
@@ -190,6 +190,7 @@ async function modelVerdict(text: string): Promise<ModerationCategory | null> {
     maxTokens: 30,
     temperature: 0,
     aux: true,
+    agent: "moderator",
     signal: AbortSignal.timeout(15_000),
   });
   const c = res?.category;
@@ -223,7 +224,7 @@ export async function moderate(text: string): Promise<ModerationVerdict> {
   if (hit) return hit;
   const rules = moderateByRules(t);
   if (!rules.ok) return remember(key, rules);
-  if (!(await activeCloud().catch(() => null))) return remember(key, rules);
+  if (!(await llmTarget("moderator", true).catch(() => null))) return remember(key, rules);
   try {
     const category = await modelVerdict(t);
     return remember(key, category ? { ok: false, category, source: "model" } : { ok: true, source: "model" });

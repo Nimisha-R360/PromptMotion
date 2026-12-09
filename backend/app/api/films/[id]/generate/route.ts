@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { denyFilm } from "@/lib/access";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { getFilm } from "@/lib/film/data";
@@ -20,6 +21,9 @@ const Body = z.object({
 /** start making pictures / clips / voices (after checking the kie.ai balance covers the estimate) */
 export async function POST(req: Request, { params }: Ctx) {
   const { id } = await params;
+  // API layer: a film is only for its owner (lib/access.ts)
+  const access = await denyFilm(req, id);
+  if (access instanceof Response) return access;
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const { kind, targets, dryRun } = parsed.data;

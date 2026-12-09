@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { denyFilm } from "@/lib/access";
 import { z } from "zod";
 import { LlmUnavailableError } from "@agents/llm";
 import { blockedReason } from "@agents/moderation";
@@ -14,6 +15,9 @@ const Body = z.object({ message: z.string().trim().min(2).max(6000) });
 /** talk to the AI director: it writes or changes the plan (the app's text model, not kie.ai credits) */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // API layer: a film is only for its owner (lib/access.ts)
+  const access = await denyFilm(req, id);
+  if (access instanceof Response) return access;
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", "Write a message first.");
   const blocked = await blockedReason(parsed.data.message, "request");

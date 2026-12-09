@@ -17,13 +17,14 @@ import type { Project, SlideBrief } from "@backend/lib/types";
 import { recordSignals } from "@backend/lib/data/memory";
 import { designerMemory } from "@agents/memory/context";
 import { ActionError } from "@agents/actions-error";
-import { throwIfCancelled } from "@agents/cancel";
+import { CancelledError, throwIfCancelled } from "@agents/cancel";
 import { assertSafe, slideWords } from "@agents/moderation";
 import { leaksPrompt, sanitize } from "@agents/injection";
 import { ensureCoverage, keepCopyForStyleFeedback, markUngrounded, userText } from "@agents/grounding";
-import type { MediaKind, MediaProgress } from "@agents/generate";
-import { writeShot } from "@agents/flow/shot-writer";
-import { runAnimationAgent, runImageAgent, runVideoAgent, TakeRejectedError } from "@agents/subagents";
+import type { MediaKind } from "@agents/generate";
+import { runAnimationAgent } from "@agents/subagents";
+import { generateSceneMedia, shotApproved, type SceneBackdrop } from "@agents/services/video";
+import { projectOwnerId } from "@backend/lib/access";
 
 const LEAKED = "I stopped before saving: the generated text repeated my internal instructions instead of your content. Nothing was changed — please try again.";
 
@@ -68,7 +69,7 @@ export async function planOutline(projectId: string, feedback: string | undefine
   // content safety: the request first (the video prompt, or the revision feedback) …
   await assertSafe(feedback ?? project.prompt, "request");
   r.status(feedback ? "revising" : "planning", (feedback ? "Revising the outline with your feedback…" : "Planning the video outline…") + ((await isWarm(DESIGNER_SYSTEM)) ? "" : COLD));
-  const memory = await designerMemory({ projectId });
+  const memory = await designerMemory({ projectId, userId: (await projectOwnerId(projectId)) ?? null });
   // with a stock-video key (Pixabay / Pexels) and auto-pick on, the plan also says which stock video plays behind each slide
   const stock = await getStockSettings().catch(() => null);
   const out = await generateOutline(
@@ -111,7 +112,14 @@ export async function approveOutline(projectId: string) {
 
 // ─────────────── slide design ───────────────
 
-export async function designSlide(projectId: string, index: number, feedback: string | undefined, r: Reporter) {
+/**
+ * Design one slide with the slide designer (the animation agent and its component libraries).
+ * `opts.background`: Image / Video output: a slide's first design also gets a generated image / video clip behind it
+ * (the image / video agent), and so does a redesign of a slide that never got one (the first try failed or was
+ * stopped, or Image / Video was picked after it was designed); a redesign keeps the background it has (a new one is
+ * made with generateMedia), and a generated background the user removed stays removed.
+ */
+export async function designSlide(projectId: string, index: number, feedback: string | undefined, r: Reporter, opts: { background?: MediaKind; description?: string } = {}) {
   let project = await need(projectId);
   if (!project.slides[index]) throw new ActionError(`Slide ${index + 1} does not exist (the video has ${project.slides.length} slides).`);
   if (project.stage !== "designing" && project.stage !== "complete") throw new ActionError("Approve the outline first.");
@@ -125,13 +133,21 @@ export async function designSlide(projectId: string, index: number, feedback: st
   }
   const of = `slide ${index + 1} of ${project.slides.length}`;
   r.status(feedback ? "redesigning" : "designing", (feedback ? `Redesigning ${of} with your feedback…` : `Designing ${of}…`) + ((await isWarm(DESIGNER_SYSTEM)) ? "" : COLD));
-  const memory = await designerMemory({ projectId });
+  const memory = await designerMemory({ projectId, userId: (await projectOwnerId(projectId)) ?? null });
   // the animation agent designs the scene; this workflow checks and saves it
+  // a redesign keeps its background; a first design in Image / Video output gets a generated one: the designer
+  // knows, so it doesn't spend the background slot on an effect the picture covers
+  const prevBackdrop = project.slides[index].spec?.backdrop;
+  // no background yet: made on the first design, or on a redesign when none was ever made for this slide (brief.shot
+  // is set once one is, and stays when the user removes it)
+  const needsBackground = !prevBackdrop && !!opts.background && (!project.slides[index].spec || !project.slides[index].brief.shot);
+  const backdrop = prevBackdrop?.src ? (prevBackdrop.kind ?? "video") : needsBackground ? opts.background : undefined;
   const res = await runAnimationAgent({
     context: project,
     index,
     feedback,
     memory,
+    backdrop,
     onProgress: ({ tokens }) => {
       r.progress?.(tokens);
       r.status("validating", `Checking and composing ${of}…`);
@@ -163,9 +179,13 @@ export async function designSlide(projectId: string, index: number, feedback: st
     res.spec.narration = prevSpec.narration;
     res.spec.narrationEdited = true;
   }
-  // the background video stays when the slide is redesigned; a slide's first design gets the one its outline asked for
+  // the background stays when the slide is redesigned; a slide without one gets a generated one (Image / Video
+  // output, see needsBackground), else on its first design the stock video its outline asked for
   if (prevSpec?.backdrop) res.spec.backdrop = prevSpec.backdrop;
+  else if (needsBackground && opts.background) res.spec.backdrop = await generatedBackdrop(projectId, index, opts.background, opts.description, res.spec, r);
   else if (!prevSpec) res.spec.backdrop = await autoBackdrop(project, index, res.spec, r);
+  // a generated video background: the slide lasts as long as its clip
+  if (res.spec.backdrop) res.spec.duration = clipDuration(res.spec.backdrop, res.spec.duration);
   // a Flow-style shot (Video output) stays full-frame, at the clip's length, when it is redesigned with the same clip
   if (prevSpec?.fullFrame && res.spec.image && res.spec.image === prevSpec.image) {
     res.spec.fullFrame = true;
@@ -242,8 +262,9 @@ export async function approveSlide(projectId: string, index: number) {
   if (!slide) throw new ActionError(`Slide ${index + 1} does not exist.`);
   if (!slide.spec) throw new ActionError(`Slide ${index + 1} has not been designed yet.`);
   await setSlideStatus(projectId, index, "approved");
-  // learned signal: the user accepted these effects
+  // learned signal: the user accepted these effects (and, for a generated image / clip, its look)
   await recordSignals(projectId, componentsOf(slide.spec), "approved").catch(() => {});
+  await shotApproved(project, index).catch(() => {});
   const next = (await need(projectId)).slides.find((s) => s.status !== "approved");
   if (next) {
     await updateProject(projectId, { currentIndex: next.index, stage: "designing" });
@@ -444,79 +465,65 @@ export async function placeMedia(projectId: string, index: number, refs: string[
   return { ...(await designSlide(projectId, index, feedback?.trim() || `Present the uploaded ${pick[0].kind === "video" ? "clip" : "image"} ${names} with an animated scene.`, r)), media: names };
 }
 
-const EXT: Record<string, string> = { "video/webm": "webm", "video/mp4": "mp4", "video/quicktime": "mov", "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
-const clock = (ms: number) => `${Math.floor(ms / 60_000)}:${String(Math.floor((ms % 60_000) / 1000)).padStart(2, "0")}`;
+/** A generated video background sets the slide's length (at least 3 s); anything else keeps `duration`. */
+const clipDuration = (b: Backdrop, duration: number) => (b.source === "generated" && b.kind === "video" && b.duration > 0 ? Math.max(3, b.duration) : duration);
 
 /**
- * The image / video agents (architecture diagram ⑥ + ⑦): give a slide (scene) a generated image or video clip.
- *   shot writer (LLM) → content safety → generator → critic (≤ 2 retries) → project asset
- *   → placeMedia: the overlay designer (slide designer) lays the slide's words out around it → review card.
- * `description`: what the user wants to see (optional; otherwise written from the slide). `feedback`: changes to the
- * previous take of this slide (regenerate). The slide is left in review: only the user approves.
+ * A slide's first background (Image / Video output). Never blocks the design: when it can't be made (no Kie.ai key,
+ * no credits, failed checks) the slide keeps its animated background and the chat says why; Stop still stops.
+ */
+async function generatedBackdrop(projectId: string, index: number, kind: MediaKind, description: string | undefined, design: Pick<SlideSpec, "layout" | "style">, r: Reporter): Promise<Backdrop | undefined> {
+  try {
+    // the design isn't saved yet: its layout and style tell the image / video model where the words will sit
+    return (await generateSceneMedia(projectId, index, kind, { description, layout: design.layout, style: design.style }, r)).backdrop;
+  } catch (e) {
+    if (e instanceof CancelledError) throw e;
+    const what = kind === "video" ? "video" : "image";
+    await addMessage(projectId, "assistant", "error", `Slide ${index + 1}'s background ${what} couldn't be made: ${(e as Error).message} The slide is designed without it; use New background to try again.`, { index });
+    return undefined;
+  }
+}
+
+/**
+ * A new background for a slide (the "New background" button, the agent's generate_media): a generated image or video
+ * clip behind the slide's animated design, by the video service (agents/services/video): style bible → cast → shot
+ * spec → compiler → image / video agent (gateway + critic) → project asset. Only the background changes (the slide's
+ * words and design stay); a video background sets the slide's length. A slide not designed yet is designed with it.
+ * `description`: what the user wants to see (optional). `feedback`: changes to the previous background. Only the user
+ * approves.
  */
 export async function generateMedia(projectId: string, index: number, kind: MediaKind, opts: { description?: string; feedback?: string }, r: Reporter) {
   const project = await need(projectId);
-  const slide = project.slides[index];
-  if (!slide) throw new ActionError(`Slide ${index + 1} does not exist (the video has ${project.slides.length} slides).`);
-  if (project.stage !== "designing" && project.stage !== "complete") throw new ActionError("Approve the outline first.");
-  const n = index + 1;
-  const what = kind === "video" ? "video clip" : "image";
-  r.status("generating", `Writing the ${what} prompt for slide ${n}…`);
-  const previous = slide.brief.shot?.kind === kind ? slide.brief.shot.prompt : undefined;
-  const shot = await writeShot(project, index, kind, { description: opts.description, feedback: opts.feedback, previous: opts.feedback ? previous : undefined });
-  // content safety: the written prompt is checked like any request before a generator sees it
-  await assertSafe(shot.prompt, "request");
-  // the image / video agent generates the take (critic checks and up to 2 retries inside); this workflow reports and places it
-  type Attempt = { attempt: number; maxAttempts: number; retryReason?: string };
-  const retry = (a: Attempt) => (a.attempt > 1 ? ` (retry ${a.attempt - 1}/${a.maxAttempts - 1}: ${a.retryReason})` : "");
-  const hooks = {
-    onAttempt: (a: Attempt) => r.status("generating", `Generating the ${what} for slide ${n}…${retry(a)}`),
-    onProgress: (g: MediaProgress, a: Attempt) => {
-      const detail = g.completed != null && g.total ? `step ${g.completed}/${g.total}` : g.percent != null ? `${g.percent}%` : g.queuePosition ? `queue position ${g.queuePosition}` : g.stage.replace(/_/g, " ");
-      r.status("generating", `Generating the ${what} for slide ${n}: ${detail} · ${clock(g.elapsedMs)}${retry(a)}`);
-    },
-  };
-  const job = { prompt: shot.prompt, aspect: "16:9" as const, model: project.mediaModels?.[kind] };
-  let take;
-  try {
-    take = kind === "video" ? await runVideoAgent(job, hooks) : await runImageAgent(job, hooks);
-  } catch (e) {
-    if (e instanceof TakeRejectedError) throw new ActionError(`The ${what} for slide ${n} failed the quality check ${e.attempts} times: ${e.reason}. Try again or describe it differently.`);
-    throw e;
-  }
+  if (!project.slides[index]) throw new ActionError(`Slide ${index + 1} does not exist (the video has ${project.slides.length} slides).`);
+  if (!project.slides[index].spec) return designSlide(projectId, index, undefined, r, { background: kind, description: opts.description });
+  const made: SceneBackdrop = await generateSceneMedia(projectId, index, kind, opts, r);
   throwIfCancelled();
-  const ref = await saveAsset(projectId, take.data, take.mime, `${kind}-slide-${n}.${EXT[take.mime] ?? (kind === "video" ? "mp4" : "png")}`);
-  const placed = await placeMedia(projectId, index, [ref], undefined, r);
-  // keep the take's prompt with the slide (regenerating with feedback starts from it) and show it in the chat
-  const latest = (await need(projectId)).slides[index];
-  await updateSlideBrief(projectId, index, { ...latest.brief, shot: { kind, prompt: shot.prompt, provider: take.provider, model: take.model, ref } });
-  // Video output → a Flow-style shot: the clip fills the frame (words as a caption over it) and the scene lasts as long as the clip
-  if (kind === "video" && project.output === "video" && latest.spec) {
-    const seconds = take.seconds && take.seconds > 0 ? take.seconds : latest.spec.duration;
-    await patchSlideSpec(projectId, index, { ...latest.spec, fullFrame: true, duration: Math.max(3, Math.round(seconds * 10) / 10) });
-  }
-  await addMessage(
-    projectId,
-    "assistant",
-    "text",
-    `${kind === "video" ? "🎬" : "🖼"} Slide ${n}: ${what} made with ${take.provider} (${take.model}${take.seconds ? `, ${take.seconds.toFixed(1)} s` : ""}) in ${clock(take.elapsedMs)}.\nPrompt: “${shot.prompt}”`,
-    { index, media: [ref], shot: { kind, provider: take.provider, model: take.model, via: shot.via } },
-  );
-  return { ...placed, media: ref, kind, prompt: shot.prompt, provider: take.provider, model: take.model, generationSeconds: Math.round(take.elapsedMs / 1000) };
+  const { spec } = await designed(projectId, index);
+  const old = spec.backdrop?.src;
+  await patchSlideSpec(projectId, index, { ...spec, backdrop: made.backdrop, duration: clipDuration(made.backdrop, spec.duration) });
+  if (old !== made.backdrop.src) await releaseBackdrop(projectId, old);
+  await setSlideStatus(projectId, index, "review");
+  await updateProject(projectId, { currentIndex: index });
+  await reviewCard(projectId, index, `Slide ${index + 1} has a new background ${kind === "video" ? "video" : "image"}.`);
+  return { slide: index + 1, kind, prompt: made.prompt, provider: made.provider, model: made.model, generationSeconds: made.generationSeconds };
 }
 
-/** A video clip for a slide (the "Video clip" button; kept for the /clip route). */
+/** A video background for a slide (kept for the /clip route's default). */
 export const generateClip = (projectId: string, index: number, prompt: string | undefined, r: Reporter) => generateMedia(projectId, index, "video", { description: prompt }, r);
 
 /**
- * Design a slide (scene) according to the project's output mode (the chat's Slides / Image / Video selector):
- *   slides → the slide designer (animated slide);  image / video → the image / video agent makes the visual and the
- *   slide designer lays the words out around it. `feedback` on an image / video slide regenerates its visual with it.
+ * Design a slide (scene) for the project's output mode (the chat's Slides / Image / Video selector). The agents stay
+ * separate:
+ *   slides → the slide designer only (animated slide: words, layout, charts, effects from its libraries); no image /
+ *            video agent runs
+ *   image / video → the slide designer makes the animated slide and, on its first design, the image / video agent
+ *            makes the image / video clip behind it
+ * `feedback` redesigns the slide and keeps its background.
  */
 export async function designScene(projectId: string, index: number, feedback: string | undefined, r: Reporter) {
   const project = await need(projectId);
   if (project.output === "slides") return designSlide(projectId, index, feedback, r);
-  return generateMedia(projectId, index, project.output, { feedback }, r);
+  return designSlide(projectId, index, feedback, r, { background: project.output });
 }
 
 export async function changeTheme(projectId: string, theme: string, r: Reporter) {

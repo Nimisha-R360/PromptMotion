@@ -4,6 +4,7 @@ import { nanoid } from "nanoid";
 import { exec, one, query } from "@backend/lib/db";
 import type { PromptUsage, UsagePurpose, UsageSummary } from "@backend/lib/usage-types";
 import { findLlm } from "@backend/lib/admin/catalog";
+import type { AgentId } from "@backend/lib/agent-registry";
 
 /**
  * Model usage tracking: every model call (cloud and local) is recorded in `llm_usage` with the tokens the provider
@@ -61,6 +62,12 @@ interface UsageContext {
   projectId?: string;
   /** groups the calls of one prompt */
   turnId?: string;
+  /** whose work it is when there is no project (e.g. character generation); else the project's owner */
+  userId?: string;
+  /** which service made the call (agents/services: "video", "character"): per-service quotas and cost */
+  service?: string;
+  /** which agent made the call (admin console · Agents) */
+  agent?: AgentId;
 }
 
 declare global {
@@ -100,9 +107,9 @@ export async function recordUsage(call: { provider: string; model: string; purpo
   const { cost, priced } = costOf(call.provider, call.model, u, catalogPrice);
   try {
     await exec(
-      `INSERT INTO llm_usage (project_id, turn_id, purpose, provider, model, input_tokens, cached_tokens, output_tokens, cost_usd, priced, user_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, (SELECT user_id FROM projects WHERE id = $1))`,
-      [ctx?.projectId ?? null, ctx?.turnId ?? null, call.purpose, call.provider, call.model, u.input, Math.min(u.cached, u.input), u.output, cost, priced],
+      `INSERT INTO llm_usage (project_id, turn_id, purpose, provider, model, input_tokens, cached_tokens, output_tokens, cost_usd, priced, user_id, agent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::text, (SELECT user_id FROM projects WHERE id = $1)), $12)`,
+      [ctx?.projectId ?? null, ctx?.turnId ?? null, call.purpose, call.provider, call.model, u.input, Math.min(u.cached, u.input), u.output, cost, priced, ctx?.userId ?? null, ctx?.agent ?? null],
     );
   } catch (e) {
     console.warn("[usage] could not record a model call:", (e as Error).message);

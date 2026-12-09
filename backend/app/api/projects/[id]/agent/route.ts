@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { apiError, sse } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
 import { runAgentTurn } from "@agents/director";
@@ -26,6 +27,9 @@ const Body = z.object({
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   const parsed = Body.safeParse(await req.json().catch(() => null));

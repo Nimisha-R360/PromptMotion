@@ -18,6 +18,10 @@ export interface ImageJob {
   checks?: readonly string[];
   /** tries in all (default 3) */
   maxAttempts?: number;
+  /** image edit: the picture(s) to edit, as public URLs */
+  imageUrls?: string[];
+  /** reference picture of the character, for the critic's "likeness" check */
+  reference?: { data: Buffer; mime: string };
 }
 
 export type ImageHooks = TakeHooks;

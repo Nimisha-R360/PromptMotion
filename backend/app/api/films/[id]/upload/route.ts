@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { denyFilm } from "@/lib/access";
 import path from "node:path";
 import { nanoid } from "nanoid";
 import { NextResponse } from "next/server";
@@ -24,6 +25,9 @@ function sniff(b: Buffer): { mime: string; ext: string } | null {
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // API layer: a film is only for its owner (lib/access.ts)
+  const access = await denyFilm(req, id);
+  if (access instanceof Response) return access;
   const film = await getFilm(id);
   if (!film) return apiError(404, "not_found", "Film not found");
   const form = await req.formData().catch(() => null);

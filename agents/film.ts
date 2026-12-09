@@ -97,6 +97,18 @@ const SCHEMA = {
   required: ["reply"],
 };
 
+/**
+ * Before a plan exists the answer must contain one: the schema makes the plan required (at least one item), so a
+ * grammar-constrained model can't answer with only a reply. Once there is a plan, a reply alone is a valid turn.
+ */
+function planRequired<S extends { properties: Record<string, object>; required: string[] }>(schema: S, field: string): S {
+  return {
+    ...schema,
+    properties: { ...schema.properties, [field]: { ...schema.properties[field], minItems: 1 } },
+    required: [...schema.required, "characters", field],
+  };
+}
+
 interface RawTurn {
   reply?: unknown;
   title?: unknown;
@@ -161,7 +173,7 @@ export async function directFilm(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const raw = await chatJson<RawTurn>({ purpose: "film", system: SYSTEM, user, schema: SCHEMA, maxTokens: 6000, temperature: 0.7, signal });
+  const raw = await chatJson<RawTurn>({ purpose: "film", system: SYSTEM, user, schema: film.plan ? SCHEMA : planRequired(SCHEMA, "shots"), maxTokens: 6000, temperature: 0.7, signal });
 
   const reply = typeof raw.reply === "string" && raw.reply.trim() ? raw.reply.trim().slice(0, 1200) : "Done.";
   let plan: FilmPlan | null = null;
@@ -285,7 +297,7 @@ export async function directImages(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const raw = await chatJson<RawTurn & { pictures?: unknown[] }>({ purpose: "film", system: IMAGE_SYSTEM, user, schema: IMAGE_SCHEMA, maxTokens: 4000, temperature: 0.7, signal });
+  const raw = await chatJson<RawTurn & { pictures?: unknown[] }>({ purpose: "film", system: IMAGE_SYSTEM, user, schema: film.plan ? IMAGE_SCHEMA : planRequired(IMAGE_SCHEMA, "pictures"), maxTokens: 4000, temperature: 0.7, signal });
 
   const reply = typeof raw.reply === "string" && raw.reply.trim() ? raw.reply.trim().slice(0, 1200) : "Done.";
   let plan: FilmPlan | null = null;

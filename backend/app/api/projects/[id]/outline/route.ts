@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { apiError, sse } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { startJob } from "@/lib/jobs";
 import { addMessage, getProject } from "@/lib/data/projects";
 import { planOutline } from "@agents/actions";
@@ -14,6 +15,9 @@ const Body = z.object({ feedback: z.string().trim().max(2000).optional() });
 /** Generate (or revise with feedback) the slide outline — streamed as SSE. */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   if (project.mode !== "prompt") return apiError(409, "invalid_stage", "Uploaded projects use their own slides as the outline");

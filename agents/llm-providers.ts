@@ -4,6 +4,7 @@ import OpenAI from "openai";
 import { exec, query, tx } from "@backend/lib/db";
 import type { UsagePurpose } from "@backend/lib/usage-types";
 import { recordUsage } from "@agents/usage";
+import { flattenSystem, splitSystem } from "@agents/prompts";
 
 /**
  * Optional cloud models for the agents: Claude (Anthropic API), ChatGPT (OpenAI API) or Groq (Groq API, OpenAI-compatible).
@@ -209,11 +210,17 @@ export async function cloudChat(
 
   if (cloud.provider === "anthropic") {
     const client = anthropicFor(cloud.apiKey);
+    // prompt caching: the static part of the system prompt (before PROMPT_SPLIT) is the same on every call
+    const [staticPart, dynamicPart] = splitSystem(opts.system);
+    const system = [
+      { type: "text" as const, text: staticPart, cache_control: { type: "ephemeral" as const } },
+      ...(dynamicPart ? [{ type: "text" as const, text: dynamicPart }] : []),
+    ];
     const res = await client.beta.messages.create(
       {
         model: cloud.model,
         max_tokens: 16000,
-        system: opts.system,
+        system,
         messages,
         // short, schema-shaped answers: low effort keeps the studio responsive (unless the user picks more in the chat box)
         output_config: { effort: cloud.effort ?? "low", format: { type: "json_schema", schema } },
@@ -240,7 +247,8 @@ export async function cloudChat(
     {
       model: cloud.model,
       max_completion_tokens: 16000,
-      messages: [{ role: "system", content: opts.system }, ...messages],
+      // the static part first: OpenAI caches the longest repeated prefix on its own
+      messages: [{ role: "system", content: flattenSystem(opts.system) }, ...messages],
       // non-strict: strict mode would require every property to be listed as required
       response_format: { type: "json_schema", json_schema: { name: "output", schema, strict: false } },
       // the effort picked in the chat box, on models that reason
@@ -257,6 +265,80 @@ export async function cloudChat(
   if (choice?.message?.refusal) throw new Error(`${name} declined this request: ${choice.message.refusal}`);
   if (choice?.finish_reason === "length") throw new Error(`${name}'s answer was cut off (max tokens).`);
   return { text: choice?.message?.content ?? "", outputTokens: res.usage?.completion_tokens ?? 0 };
+}
+
+/** Providers whose cheaper (aux) model can look at images: Claude and ChatGPT. Groq's models are text-only. */
+export const VISION_PROVIDERS: CloudProvider[] = ["anthropic", "openai"];
+
+export interface CloudVisionOptions {
+  system: string;
+  /** the question, with the check list */
+  text: string;
+  /** pictures in order, each with a short label shown before it ("Generated image", "Reference", "Scene 2") */
+  images: { label: string; data: Buffer; mime: string }[];
+  schema: Record<string, unknown>;
+  signal?: AbortSignal;
+  purpose?: UsagePurpose;
+}
+
+/** One schema-constrained answer about images, on the provider's aux model. Returns the raw JSON text. */
+export async function cloudVisionChat(cloud: { provider: CloudProvider; apiKey: string; model: string }, opts: CloudVisionOptions): Promise<string> {
+  if (!VISION_PROVIDERS.includes(cloud.provider)) throw new Error(`${PROVIDER_NAME[cloud.provider]} can't look at images.`);
+  const schema = cloudSchema(opts.schema) as Record<string, unknown>;
+  const [staticPart, dynamicPart] = splitSystem(opts.system);
+  if (cloud.provider === "anthropic") {
+    const content: Anthropic.Beta.BetaContentBlockParam[] = [];
+    for (const img of opts.images) {
+      content.push({ type: "text", text: img.label });
+      content.push({ type: "image", source: { type: "base64", media_type: img.mime as "image/jpeg", data: img.data.toString("base64") } });
+    }
+    content.push({ type: "text", text: opts.text });
+    const res = await anthropicFor(cloud.apiKey).beta.messages.create(
+      {
+        model: cloud.model,
+        max_tokens: 2000,
+        system: [{ type: "text", text: staticPart, cache_control: { type: "ephemeral" } }, ...(dynamicPart ? [{ type: "text" as const, text: dynamicPart }] : [])],
+        messages: [{ role: "user", content }],
+        output_config: { effort: "low", format: { type: "json_schema", schema } },
+      },
+      { signal: opts.signal },
+    );
+    const u = res.usage;
+    const cacheRead = u.cache_read_input_tokens ?? 0;
+    await recordUsage(
+      { provider: cloud.provider, model: cloud.model, purpose: opts.purpose ?? "other" },
+      { input: u.input_tokens + cacheRead + (u.cache_creation_input_tokens ?? 0), cached: cacheRead, output: u.output_tokens },
+    );
+    if (res.stop_reason === "refusal") throw new Error("Claude declined to review this image.");
+    if (res.stop_reason === "max_tokens") throw new Error("Claude's review was cut off (max_tokens).");
+    return res.content.map((b) => (b.type === "text" ? b.text : "")).join("");
+  }
+  const parts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [];
+  for (const img of opts.images) {
+    parts.push({ type: "text", text: img.label });
+    parts.push({ type: "image_url", image_url: { url: `data:${img.mime};base64,${img.data.toString("base64")}`, detail: "low" } });
+  }
+  parts.push({ type: "text", text: opts.text });
+  const res = await chatClientFor(cloud.provider as "openai", cloud.apiKey).chat.completions.create(
+    {
+      model: cloud.model,
+      max_completion_tokens: 2000,
+      messages: [
+        { role: "system", content: flattenSystem(opts.system) },
+        { role: "user", content: parts },
+      ],
+      response_format: { type: "json_schema", json_schema: { name: "review", schema, strict: false } },
+    },
+    { signal: opts.signal },
+  );
+  await recordUsage(
+    { provider: cloud.provider, model: cloud.model, purpose: opts.purpose ?? "other" },
+    { input: res.usage?.prompt_tokens ?? 0, cached: res.usage?.prompt_tokens_details?.cached_tokens ?? 0, output: res.usage?.completion_tokens ?? 0 },
+  );
+  const choice = res.choices[0];
+  if (choice?.message?.refusal) throw new Error(`${PROVIDER_NAME[cloud.provider]} declined to review this image: ${choice.message.refusal}`);
+  if (choice?.finish_reason === "length") throw new Error(`${PROVIDER_NAME[cloud.provider]}'s review was cut off (max tokens).`);
+  return choice?.message?.content ?? "";
 }
 
 /**

@@ -5,6 +5,7 @@ import { LAYOUTS, STYLES, SLOT_CATEGORY, type Backdrop, type Framework, type Ite
 import type { Mood, SlideBrief } from "@backend/lib/types";
 import { LAYOUT_GROUP } from "./schema";
 import { isCardId } from "@backend/runtime/cards";
+import { cleanVisual } from "./visual";
 
 const ENGINES: Framework[] = ["gsap", "anime", "motion", "remotion"];
 export const engineForIndex = (i: number) => ENGINES[i % ENGINES.length];
@@ -131,13 +132,16 @@ export function contentForLayout(brief: SlideBrief, layout: Layout): Partial<Sli
       return { ...base, body: brief.body ?? bullets.join(" "), subtitle: brief.subtitle };
     case "showcase":
       return { ...base, body: brief.body };
+    case "visual":
+      // the drawing itself comes from the model's `visual` field (normalizeSpec)
+      return { ...base, body: brief.body };
   }
 }
 
 /** Make any model output (or partial edit) into a valid SlideSpec. */
 const isBackdrop = (b: unknown): b is Backdrop => {
   const x = b as Partial<Backdrop> | null | undefined;
-  return !!x && typeof x.src === "string" && x.src.startsWith("asset:") && (x.source === "pixabay" || x.source === "pexels" || x.source === "upload") && typeof x.id === "number";
+  return !!x && typeof x.src === "string" && x.src.startsWith("asset:") && (x.source === "pixabay" || x.source === "pexels" || x.source === "upload" || x.source === "generated") && (x.kind === undefined || x.kind === "image" || x.kind === "video") && typeof x.id === "number";
 };
 
 export function normalizeSpec(
@@ -176,6 +180,9 @@ export function normalizeSpec(
   else if ((g === "list" || g === "items") && !hasList && !(layout === "split-image" && content.image))
     finalLayout = content.stats?.length ? "stats" : "hero";
   else if (g === "quote" && !content.body) finalLayout = "hero";
+  // a visual slide draws its subject: without a usable drawing it becomes a text slide
+  const visual = finalLayout === "visual" ? cleanVisual(raw.visual) : undefined;
+  if (finalLayout === "visual" && !visual) finalLayout = hasList ? "title-bullets" : "hero";
 
   // a video clip plays in the split-image media block (remocn scenes take pictures only)
   if (finalLayout === "showcase" && content.image && opts.video) finalLayout = "split-image";
@@ -202,6 +209,7 @@ export function normalizeSpec(
     images: content.image && content.images && content.images.length > 1 ? content.images : undefined,
     animations,
     style: (STYLES as readonly string[]).includes(raw.style as string) ? (raw.style as SlideSpec["style"]) : undefined,
+    ...(visual ? { visual } : {}),
     duration: Math.round(duration * 2) / 2,
     note: clean(raw.note, 200) || undefined,
     // an Onda card the user put on the slide stays through layout changes

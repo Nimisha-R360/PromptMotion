@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { blockedReason } from "@agents/moderation";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { getProject, patchSlideSpec, updateSlideBrief } from "@/lib/data/projects";
 import { getComponent } from "@/runtime/registry";
 import { LAYOUTS, STYLES, SLOT_CATEGORY, type SlideSpec, type Slot } from "@/runtime/types";
@@ -40,6 +41,9 @@ const Body = z.object({
 /** Manual edit: change the text, apply a library component to a slot, change layout, style or duration. */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string; index: string }> }) {
   const { id, index: idxStr } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const index = Number(idxStr);
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");

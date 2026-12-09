@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { requireUserOrAdmin } from "@/lib/access";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { activeCloud } from "@agents/llm-providers";
@@ -13,7 +14,9 @@ const selected = async () => {
 };
 
 /** Tokens used and money spent on the selected model, and what's left of the starting credit (if one is set). */
-export async function GET() {
+export async function GET(req: Request) {
+  const denied = await requireUserOrAdmin(req);
+  if (denied) return denied;
   const { provider, model } = await selected();
   return NextResponse.json(await usageSummary(provider, model));
 }
@@ -24,6 +27,8 @@ const PatchBody = z.object({
 });
 
 export async function PATCH(req: Request) {
+  const denied = await requireUserOrAdmin(req);
+  if (denied) return denied;
   const parsed = PatchBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const { provider, model } = await selected();

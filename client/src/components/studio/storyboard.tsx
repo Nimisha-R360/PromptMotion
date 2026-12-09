@@ -31,6 +31,7 @@ const LAYOUT_NAME: Record<Layout, string> = {
   quote: "Quote",
   closing: "Closing",
   showcase: "Showcase",
+  visual: "Visual",
 };
 
 /** Without a template the director picks the structure; this is a typical one to sketch. */
@@ -256,6 +257,19 @@ function Wireframe({ layout, accent, topic }: { layout: Layout; accent: string; 
         <span className={cn(pad, "pt-[12%]")}>
           <span className="block h-1 w-1/3 rounded-full" style={lead} />
           <span className="mt-1.5 flex-1 rounded-sm border border-foreground/15 bg-foreground/[0.06]" />
+        </span>
+      );
+    case "visual":
+      // text on the left, the drawn subject (a ring with orbiting dots) on the right
+      return (
+        <span className={cn(pad, "flex-row items-center gap-1.5")}>
+          <span className="flex flex-1 flex-col gap-1">
+            <span className="block h-1 w-3/4 rounded-full" style={lead} />
+            <span className="block h-3 w-full rounded-sm bg-foreground/10" />
+          </span>
+          <span className="relative aspect-square h-[70%] rounded-full border border-foreground/30">
+            <span className="absolute inset-[35%] rounded-full" style={lead} />
+          </span>
         </span>
       );
   }

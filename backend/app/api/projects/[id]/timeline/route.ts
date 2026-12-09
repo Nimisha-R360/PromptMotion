@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { latestJob } from "@/lib/jobs";
 import { getProject, insertSlideAfter, restoreSlideAt, snapshotSlide, updateProject, type SlideSnapshot } from "@/lib/data/projects";
 import { ActionError, deleteSlides, moveSlide, type Reporter } from "@agents/actions";
@@ -42,6 +43,9 @@ const quiet: Reporter = { status: () => {} };
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
   const parsed = Body.safeParse(await req.json().catch(() => null));

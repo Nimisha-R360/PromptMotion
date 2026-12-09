@@ -57,7 +57,6 @@ export function Studio({
   onOpenLibrary,
   onOpenVideos,
   onOpenBin,
-  onOpenTemplates,
   kind = "slides",
   onKindChange,
   onStartAi,
@@ -80,8 +79,6 @@ export function Studio({
   onOpenVideos?: () => void;
   /** the rail's Bin opens the Bin page */
   onOpenBin?: () => void;
-  /** the rail's Templates goes to /templates */
-  onOpenTemplates?: () => void;
   /** what the start screen makes (Slides · Image · Video), shared with Home's switch and the Videos page */
   kind?: MakeKind;
   onKindChange?: (kind: MakeKind) => void;
@@ -351,7 +348,6 @@ export function Studio({
     onNewVideo: newSlides,
     onOpenVideos: () => onOpenVideos?.(),
     onOpenBin: () => onOpenBin?.(),
-    onOpenTemplates: () => onOpenTemplates?.(),
     // "New" → Image or Video: stay here, on that kind, ready to type
     onNewAi: ai
       ? (k) => {

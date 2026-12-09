@@ -15,6 +15,7 @@ import {
   type ToolSpec,
 } from "@strands-agents/sdk";
 import { chatJson, LLM_MODEL } from "@agents/llm";
+import { composeSystem, PROMPT_SPLIT, splitSystem } from "@agents/prompts";
 
 /**
  * Strands model provider for the local llama.cpp server (Qwen2.5-3B-Instruct).
@@ -44,8 +45,8 @@ export interface ModelTurn {
 
 type Turn = { role: "user" | "assistant"; content: string };
 
-/** Separates the static part of a system prompt from the per-turn dynamic part (see systemWithTools). */
-export const DYNAMIC_MARKER = "\n<<DYNAMIC>>\n";
+/** Separates the static part of a system prompt from the per-turn dynamic part (see systemWithTools; agents/prompts). */
+export const DYNAMIC_MARKER = PROMPT_SPLIT;
 
 const stripSchema = (s: unknown): unknown => {
   if (Array.isArray(s)) return s.map(stripSchema);
@@ -166,8 +167,9 @@ export class LocalGrammarModel extends Model<LocalGrammarModelConfig> {
   async *stream(messages: Message[], options: StreamOptions = {}): AsyncIterable<ModelStreamEvent> {
     const specs = options.toolSpecs ?? [];
     const raw = typeof options.systemPrompt === "string" ? options.systemPrompt : "";
-    const [staticPart, dynamicPart] = raw.split(DYNAMIC_MARKER);
-    const system = LocalGrammarModel.systemWithTools(staticPart, specs) + (dynamicPart ? `\n\n${dynamicPart}` : "");
+    const [staticPart, dynamicPart] = splitSystem(raw);
+    // the marker stays in: Claude caches everything before it (agents/llm-providers.ts), other models see a blank line
+    const system = composeSystem(LocalGrammarModel.systemWithTools(staticPart, specs), dynamicPart);
     const history = LocalGrammarModel.toTurns(messages);
     if (!history.length || history[history.length - 1].role !== "user") history.push({ role: "user", content: "Continue." });
 

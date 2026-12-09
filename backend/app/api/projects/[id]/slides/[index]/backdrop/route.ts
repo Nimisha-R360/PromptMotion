@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError, sse } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { startJob } from "@/lib/jobs";
 import { getProject } from "@/lib/data/projects";
 import { MediaRejectedError, mediaMime, saveAsset } from "@/lib/assets";
@@ -22,6 +23,9 @@ type Params = { params: Promise<{ id: string; index: string }> };
 /** Put a free stock video (Pixabay / Pexels) behind a slide, or Shuffle to the next one. Streamed as SSE (search + download). */
 export async function POST(req: Request, { params }: Params) {
   const { id, index: idxStr } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const index = Number(idxStr);
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
@@ -63,6 +67,9 @@ const MAX_UPLOAD = 40 * 1024 * 1024;
  */
 export async function PUT(req: Request, { params }: Params) {
   const { id, index: idxStr } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const index = Number(idxStr);
   const project = await getProject(id);
   if (!project) return apiError(404, "not_found", "Project not found");
@@ -90,8 +97,11 @@ export async function PUT(req: Request, { params }: Params) {
 }
 
 /** Take the background video off a slide. */
-export async function DELETE(_req: Request, { params }: Params) {
+export async function DELETE(req: Request, { params }: Params) {
   const { id, index: idxStr } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   const index = Number(idxStr);
   if (!(await getProject(id))) return apiError(404, "not_found", "Project not found");
   const job = await startJob(id, "slide", `Removing the background video from slide ${index + 1}…`);

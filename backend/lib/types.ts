@@ -10,8 +10,11 @@ export type Mood = "calm" | "energetic" | "playful" | "elegant" | "techy" | "bol
 export const MOODS: Mood[] = ["energetic", "calm", "playful", "elegant", "techy", "bold"];
 
 /**
- * What each slide (scene) is made of, chosen in the chat: animated slides only (the original studio), or slides with a
- * generated image or a generated video clip as their visual (the image / video agents, agents/generate.ts).
+ * What each slide (scene) is made of, chosen in the chat. Kept separate:
+ *  - "slides": animated slides only, by the slide designer (with its component libraries); no generated media
+ *  - "image" / "video": the animated slide over a generated image or video clip as its background (the image / video
+ *    agents, agents/generate.ts)
+ * A project without a saved choice reads as "slides".
  */
 export const OUTPUT_MODES = ["slides", "image", "video"] as const;
 export type OutputMode = (typeof OUTPUT_MODES)[number];
@@ -35,7 +38,7 @@ export interface SlideBrief {
   /** a few words for a stock video behind this slide (from the outline), e.g. "solar panels on a roof" */
   footage?: string;
   /** the latest generated image / clip for this slide: its prompt (regenerating with feedback starts from it) */
-  shot?: { kind: "image" | "video"; prompt: string; provider: string; model: string; ref: string };
+  shot?: { kind: "image" | "video"; prompt: string; provider: string; model: string; ref: string; promptVersion?: string };
 }
 
 /** Text edits typed by the user (click-to-edit). Each field present replaces the slide's text exactly. */
@@ -63,7 +66,7 @@ export interface Slide {
 export interface Message {
   id: number;
   role: "user" | "assistant";
-  kind: "text" | "outline" | "slide_review" | "complete" | "error" | "status" | "question";
+  kind: "text" | "outline" | "slide_review" | "complete" | "error" | "status" | "question" | "confirm";
   content: string;
   meta: Record<string, unknown> | null;
   createdAt: string;

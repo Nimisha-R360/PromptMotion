@@ -239,7 +239,20 @@ export function parseSlideOrder(message: string, count: number, inView: number):
 // ───────────────────────── tool gating ─────────────────────────
 
 /** Tools offered this turn — fewer, relevant choices make a small model pick the right one. */
-export function toolsFor<T extends { name: string }>(project: Project, message: string, all: T[]): T[] {
+/** What the gating needs to know about the project's shots (Shots panel). */
+export interface ShotsSummary {
+  count: number;
+  /** shots with at least one take */
+  withTakes: number;
+  /** image shots with at least one take (can be edited / used as a first frame) */
+  pictures: number;
+}
+
+/** The user is talking about shots / takes / variations (the Shots panel), not about a slide. */
+export const SHOT_INTENT = /\b(shots?|takes?|variations?|versions?|first[- ]frame|last[- ]frame|start(?:ing)?[- ]frame|keyframes?|frames? to video)\b|\b(?:\d|two|three|four)\s+(?:images|pictures|photos|stills|clips|videos)\b/i;
+const EDIT_PICTURE = /\b(edit|change|fix|remove|replace|add|recolou?r|retouch)\b/i;
+
+export function toolsFor<T extends { name: string }>(project: Project, message: string, all: T[], shots?: ShotsSummary): T[] {
   if (isInfoQuestion(message)) return all.filter((t) => t.name === "answer_question");
   // too vague to act on: ask, don't guess (a 3B model otherwise redesigns on "hmm" or "change it")
   if (project.stage !== "outline" && project.slides.length && isVague(message)) return all.filter((t) => t.name === "ask_user");
@@ -256,6 +269,14 @@ export function toolsFor<T extends { name: string }>(project: Project, message: 
   if (designing) allowed.add("generate_media");
   // removing / reordering slides works on the outline and on designed slides alike
   if (project.stage !== "outline" && project.slides.length) ["delete_slide", "move_slide"].forEach((t) => allowed.add(t));
+  // shots and takes (Phase 1): offered only when the user talks about shots / takes / variations, so slide requests
+  // keep their small, focused tool set
+  if (SHOT_INTENT.test(message)) {
+    ["generate_shot", "generate_image"].forEach((t) => allowed.add(t));
+    if (shots?.count) allowed.add("regenerate_shot");
+    if (shots?.withTakes) allowed.add("choose_take");
+    if (shots?.pictures && EDIT_PICTURE.test(message)) allowed.add("edit_image");
+  }
   return all.filter((t) => allowed.has(t.name));
 }
 
@@ -450,7 +471,7 @@ export class DirectorHarness implements Plugin {
 // ───────────────────────── reply + suggestions ─────────────────────────
 
 const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|background_video|generate_media|change_theme|split_slide|delete_slide|move_slide|answer_question|ask_user)\b/;
+const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|background_video|generate_media|change_theme|split_slide|delete_slide|move_slide|generate_shot|generate_image|regenerate_shot|edit_image|choose_take|answer_question|ask_user)\b/;
 
 /** tools whose reply is built from the action's result (what was removed / the new order) */
 const STRUCTURAL = new Set(["delete_slide", "move_slide", "swap_slides"]);
@@ -526,6 +547,8 @@ function withoutApprove(list: string[]): string[] {
 function templateReply(c: TurnState["calls"][number], p: Project): string {
   const n = Number(c.input.slide);
   const r = c.result ?? {};
+  // waiting for the user's Confirm button: nothing was done yet
+  if (r.pending && typeof r.message === "string") return r.message;
   switch (c.name) {
     case "plan_outline":
       return "I've sketched the story for your video. Want a slide added, removed or reordered before we design?";
@@ -545,6 +568,16 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
           : `Slide ${n} now has “${String(r.query ?? "a stock video")}” playing behind it, by ${String(r.by ?? "a stock creator")} on ${r.source === "pexels" ? "Pexels" : "Pixabay"}. Want another one?`;
     case "generate_media":
       return `I made a new ${c.input.kind === "image" ? "image" : "video clip"} for slide ${n} and laid the slide out around it. Keep it, or should I try another take?`;
+    case "generate_shot":
+    case "generate_image":
+    case "regenerate_shot":
+    case "edit_image": {
+      const takes = Number(r.takes) || 1;
+      const cost = typeof r.estimate === "number" ? ` (about ${r.estimate} credits)` : "";
+      return `Generating ${takes} take${takes > 1 ? "s" : ""} of shot ${r.shot}${cost}. They'll appear in the Shots panel as they finish: pick the one you like.`;
+    }
+    case "choose_take":
+      return `Shot ${r.shot} now uses take ${r.chosen}. Press Approve in the Shots panel when it's final.`;
     case "change_theme":
       return "The whole video now uses the new theme. Want to compare it with another one?";
     case "split_slide":

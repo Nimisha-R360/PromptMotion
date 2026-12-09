@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { userFromRequest } from "@/lib/users";
+import { requireUser } from "@/lib/access";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { addMessage, createProject, getProject, listProjects } from "@/lib/data/projects";
@@ -8,8 +8,12 @@ import { blockedReason } from "@agents/moderation";
 
 export const runtime = "nodejs";
 
-export async function GET() {
-  return NextResponse.json({ data: await listProjects() });
+/** The signed-in user's projects; ?scope=unclaimed: projects made before accounts that no one has claimed yet. */
+export async function GET(req: Request) {
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
+  const unclaimed = new URL(req.url).searchParams.get("scope") === "unclaimed";
+  return NextResponse.json({ data: await listProjects(unclaimed ? null : user.id) });
 }
 
 const CreateBody = z.object({
@@ -20,6 +24,9 @@ const CreateBody = z.object({
 
 /** Prompt mode: create a project from a text prompt (outline is generated next via /outline). */
 export async function POST(req: Request) {
+  // every new project has an owner
+  const user = await requireUser(req);
+  if (user instanceof Response) return user;
   const parsed = CreateBody.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
   const { prompt } = parsed.data;
@@ -28,7 +35,7 @@ export async function POST(req: Request) {
   if (blocked) return apiError(422, "content_blocked", blocked);
   const options = parsed.data.options ?? {};
   const title = prompt.split(/[.\n!?]/)[0].slice(0, 70) || "Untitled video";
-  const userId = (await userFromRequest(req))?.id ?? null;
+  const userId = user.id;
   const id = await createProject({ title, mode: "prompt", prompt, stage: "outline", options, ...(options.mood ? { mood: options.mood } : {}), userId });
   await addMessage(id, "user", "text", prompt, hasStartOptions(options) ? { options } : undefined);
   return NextResponse.json(await getProject(id), { status: 201 });

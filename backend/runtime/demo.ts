@@ -112,18 +112,25 @@ function demoCardSlide(cardId: string): SlideSpec {
   }
 }
 
+/** no animated background: a library preview shows its component over the theme's plain colours (runtime/scene.ts) */
+const NO_BACKGROUND = "";
+
 /** A short video showcasing a single registry component (used for library previews). */
 export function demoVideo(componentId: string, theme = "midnight"): VideoSpec | null {
   const meta = getComponent(componentId);
   if (!meta) return null;
-  if (meta.category === "card") return { title: meta.name, theme, slides: [{ ...demoCardSlide(meta.id), duration: 5 }], autoplay: true, loop: true, badge: meta.id };
+  if (meta.category === "card") {
+    const slide = demoCardSlide(meta.id);
+    return { title: meta.name, theme, slides: [{ ...slide, animations: { ...slide.animations, background: NO_BACKGROUND }, duration: 5 }], autoplay: true, loop: true, badge: meta.id };
+  }
   const slot = CATEGORY_SLOT[meta.category];
   const layout = DEMO_LAYOUT[meta.category];
-  const anim = { [slot]: componentId } as Partial<SlideAnimations>;
+  // only a background component is previewed with a background (itself)
+  const anim = { background: NO_BACKGROUND, [slot]: componentId } as Partial<SlideAnimations>;
   const slides: SlideSpec[] =
     meta.category === "transition"
       ? [
-          { ...demoSlide("hero", { background: "remotion.bg.gradient-shift" }, meta.name), duration: 2 },
+          { ...demoSlide("hero", { background: NO_BACKGROUND }, meta.name), duration: 2 },
           { ...demoSlide(layout, anim, "Next scene"), duration: 3 },
         ]
       : [{ ...demoSlide(layout, anim, meta.category === "text" ? meta.name : undefined), duration: 4.5 }];

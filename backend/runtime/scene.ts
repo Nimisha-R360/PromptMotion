@@ -9,6 +9,7 @@ import { isRemocnId, isVideoSrc, remocnAvailable, remocnBackground, remocnDecor,
 import { cardAddon, cardField, cardMode, cardTakesLists, isCardId, isChartId, isCounterId, isTextRevealId, type CardMode } from "./cards";
 import { ondaNumber, ondaText, ondaTextAvailable } from "./engines/onda";
 import type { Film } from "./record-film";
+import { buildVisual } from "./visuals";
 
 const ENGINES: EngineImpls[] = [remotion, anime, motion, gsapEngine];
 
@@ -126,13 +127,18 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   const decor = h("div", "pm-decor");
   const content = h("div", "pm-content");
   el.append(bg, decor, content);
-  // a stock video behind the text (over the animated background, under the ornaments and words)
+  // a video (or a generated picture) behind the text (over the animated background, under the ornaments and words)
   let backdrop: HTMLVideoElement | null = null;
   let backdropFilm: ReturnType<typeof recordedFilm>;
+  let backdropPicture: HTMLImageElement | null = null;
   if (spec.backdrop?.src) {
     const layer = h("div", "pm-backdrop");
-    backdropFilm = recordedFilm(spec.backdrop.src);
-    if (backdropFilm) {
+    if (spec.backdrop.kind === "image") {
+      backdropPicture = h("img") as HTMLImageElement;
+      Object.assign(backdropPicture, { src: spec.backdrop.src, alt: "", decoding: "async" });
+      backdropPicture.setAttribute("aria-hidden", "true");
+      layer.appendChild(backdropPicture);
+    } else if ((backdropFilm = recordedFilm(spec.backdrop.src))) {
       backdropFilm.el.setAttribute("aria-hidden", "true");
       layer.appendChild(backdropFilm.el);
     } else {
@@ -151,6 +157,8 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   const numbers: HTMLElement[] = [];
   const bars: HTMLElement[] = [];
   let showcase: HTMLElement | null = null;
+  /** "visual" layout: the drawn subject's clock (motion, the tour of its parts) */
+  let visualSeek: Seek | null = null;
   /** uploaded video clip: scrubbed with the master clock */
   let video: HTMLVideoElement | null = null;
   let clipFilm: ReturnType<typeof recordedFilm>;
@@ -391,6 +399,24 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
       blocks.push(q, who);
       break;
     }
+    case "visual": {
+      // the subject drawn and animated on the right; the title, a line and the explanation of each part on the left
+      title.style.fontSize = `calc(${Math.round(titleSize(spec.title, false) * 0.8)}px * var(--pm-ts, 1))`;
+      const col = h("div", "pm-col");
+      col.append(title);
+      if (sub) {
+        col.append(sub);
+        blocks.push(sub);
+      }
+      if (spec.visual) {
+        const vis = buildVisual(spec.visual, theme, spec.duration || 8, recording);
+        col.append(vis.panel);
+        blocks.push(vis.panel);
+        content.append(col, vis.figure);
+        visualSeek = vis.seek;
+      } else content.append(col);
+      break;
+    }
     case "showcase": {
       title.style.fontSize = `calc(${Math.round(titleSize(spec.title, false) * 0.7)}px * var(--pm-ts, 1))`;
       content.append(title);
@@ -415,10 +441,13 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   parent.insertBefore(el, before);
   const t = (start: number, label: string, mk: () => Seek, fb: () => Seek) => tracks.push({ start, seek: safeTry(mk, fb, label) });
 
-  // a stock video covers the animated background completely (.pm-backdrop is opaque): recording doesn't draw it
-  // (a full-screen WebGL background costs about half a second per picture without a graphics card)
-  if (!(recording && spec.backdrop?.src)) t(0, A.background, () => impl("background", A.background)(bg, ctx), () => impl("background", FALLBACK.background)(bg, ctx));
-  t(0.15, A.decor, () => impl("decor", A.decor)(decor, ctx), () => () => {});
+  // a backdrop (generated image / video, stock or uploaded clip) covers the animated background completely
+  // (.pm-backdrop is opaque): it isn't run at all — in the preview it would only burn GPU, and while recording a
+  // full-screen WebGL background costs about half a second per picture without a graphics card
+  // … and an empty background id means none: only the theme's own colours (the library's previews of other components)
+  if (!spec.backdrop?.src && A.background) t(0, A.background, () => impl("background", A.background)(bg, ctx), () => impl("background", FALLBACK.background)(bg, ctx));
+  // a drawn visual fills its half of the slide: no ornaments drawn over it
+  if (spec.layout !== "visual") t(0.15, A.decor, () => impl("decor", A.decor)(decor, ctx), () => () => {});
   const isTitleHidden = (spec.layout === "quote" && !spec.body) || mode === "full";
   if (!isTitleHidden) t(0.25, A.title, () => impl("text", A.title)(title, ctx), () => impl("entrance", FALLBACK.entrance)(title, ctx));
 
@@ -443,6 +472,8 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
       () => remocnScene(A.scene!, box, { title: spec.title, subtitle: spec.subtitle ?? spec.body, bullets: spec.bullets, images: spec.images ?? (spec.image ? [spec.image] : undefined) }, ctx),
       () => () => {},
     );
+  const drawing = visualSeek;
+  if (drawing) tracks.push({ start: 0, seek: drawing });
   // how far a video may be from the slide's time before it's moved (recording: every frame, exactly)
   const scrub = recording ? 0.001 : 0.04;
   const clip = video;
@@ -459,7 +490,7 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   const drawn = clipFilm;
   if (drawn) tracks.push({ start: 0, seek: (tt) => drawn.film.show(tt) });
   const film = backdrop;
-  const filmEl = backdropFilm?.el ?? film;
+  const filmEl = backdropFilm?.el ?? film ?? backdropPicture;
   if (filmEl) {
     // like the clip above, plus a slow push-in (a camera move) over the slide
     const span = Math.max(4, spec.duration || 6);

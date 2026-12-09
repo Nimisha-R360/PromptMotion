@@ -105,14 +105,16 @@ const toItem = (r: ItemRow): FilmItem => ({
   finishedAt: r.finished_at,
 });
 
-export async function listFilms(): Promise<FilmSummary[]> {
+/** The user's films, and those made before films had owners. */
+export async function listFilms(userId: string): Promise<FilmSummary[]> {
   const rows = await query<FilmRow & { clips: string; credits: string; cover: string | null }>(
     `SELECT f.*,
        (SELECT count(*) FROM film_items i WHERE i.film_id = f.id AND i.kind = (CASE WHEN f.kind = 'image' THEN 'frame' ELSE 'clip' END) AND i.chosen) AS clips,
        (SELECT i.id FROM film_items i WHERE i.film_id = f.id AND i.kind IN ('frame', 'look') AND i.chosen AND i.status = 'done'
           ORDER BY (i.kind = 'frame') DESC, i.created_at LIMIT 1) AS cover,
        (SELECT coalesce(sum(credits), 0) FROM kie_usage u WHERE u.film_id = f.id) AS credits
-     FROM films f ORDER BY f.updated_at DESC LIMIT 200`,
+     FROM films f WHERE f.user_id = $1 OR f.user_id IS NULL ORDER BY f.updated_at DESC LIMIT 200`,
+    [userId],
   );
   return rows.map((r) => ({
     id: r.id,
@@ -177,9 +179,9 @@ export async function getFilm(id: string): Promise<Film | null> {
   };
 }
 
-export async function createFilm(v: { kind?: FilmKind; title: string; brief: string; style: FilmStyle; aspect: FilmAspect; settings?: Partial<FilmSettings> }): Promise<Film> {
+export async function createFilm(v: { kind?: FilmKind; title: string; brief: string; style: FilmStyle; aspect: FilmAspect; settings?: Partial<FilmSettings>; userId: string }): Promise<Film> {
   const id = nanoid(12);
-  await exec(`INSERT INTO films (id, kind, title, brief, style, aspect, settings) VALUES ($1, $2, $3, $4, $5, $6, $7)`, [
+  await exec(`INSERT INTO films (id, kind, title, brief, style, aspect, settings, user_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [
     id,
     v.kind ?? "film",
     v.title,
@@ -187,6 +189,7 @@ export async function createFilm(v: { kind?: FilmKind; title: string; brief: str
     v.style,
     v.aspect,
     JSON.stringify(parseFilmSettings({ ...DEFAULT_FILM_SETTINGS, ...v.settings })),
+    v.userId,
   ]);
   return (await getFilm(id))!;
 }

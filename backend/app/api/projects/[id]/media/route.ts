@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { apiError } from "@/lib/api";
+import { denyProject } from "@/lib/access";
 import { getProject } from "@/lib/data/projects";
 import { MediaRejectedError, mediaMime, safeMedia, saveAsset } from "@/lib/assets";
 
@@ -10,6 +11,9 @@ const MAX_BYTES = 40 * 1024 * 1024;
 /** Attach images / video clips to a project; the Director agent places them on slides (see lib/actions.ts placeMedia). */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  // API layer: an owned project is only for its owner (lib/access.ts)
+  const denied = await denyProject(req, id);
+  if (denied) return denied;
   if (!(await getProject(id))) return apiError(404, "not_found", "Project not found");
   const form = await req.formData().catch(() => null);
   if (!form) return apiError(400, "invalid_body", "Expected multipart/form-data");

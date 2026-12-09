@@ -21,8 +21,8 @@ import type { FilmKind } from "@backend/lib/film/types";
 
 /**
  * Routes (URL path, named after the nav):
- *   signed in  — / → home, /videos → the user's videos, /library → the component library, /templates → home with the
- *                templates panel, /trash → the Bin (deleted videos, kept 30 days), /characters → the user's reusable
+ *   signed in  — / → home, /videos → the user's videos, /library → the component library,
+ *                /trash → the Bin (deleted videos, kept 30 days), /characters → the user's reusable
  *                characters, /characters/new → create a character (themes + prompt), /project → the video studio
  *                (?p=<id> opens a project), /films?f=<id> → one AI picture set or AI video, in its chat (without an
  *                id: home); #/login and #/signup go home
@@ -30,7 +30,7 @@ import type { FilmKind } from "@backend/lib/film/types";
  *                anything else → the landing page (/landing)
  *                /admin → the admin console (model usage, token limits, models, API keys; its own admin sign-in)
  * Old hash links (#/videos, #/library, #/bin, #/studio) are redirected to their paths.
- * Home, Videos, Library, Templates and Bin share the left sidebar (AppShell); the studio keeps its own full-screen layout.
+ * Home, Videos, Library and Bin share the left sidebar (AppShell); the studio keeps its own full-screen layout.
  * Starting something new asks what to make: slides, an image or a video. One switch (Slides · Image · Video), shared by
  * Home, the studio's start screen and the Videos page, shows that kind's box and work: AI pictures and videos are listed
  * on Home and the Videos page only.
@@ -42,7 +42,6 @@ const PATHS: Record<View, string> = {
   home: "/",
   videos: "/videos",
   library: "/library",
-  templates: "/templates",
   bin: "/trash",
   characters: "/characters",
   newCharacter: "/characters/new",
@@ -184,7 +183,6 @@ export function App() {
             }}
             onOpenVideos={() => go("videos")}
             onOpenBin={() => go("bin")}
-            onOpenTemplates={() => go("templates")}
             kind={homeKind}
             onKindChange={setHomeKind}
             onStartAi={startAiWith}
@@ -213,7 +211,6 @@ export function App() {
               onNewAi: newAiFor,
               onOpenVideos: () => go("videos"),
               onOpenBin: () => go("bin"),
-              onOpenTemplates: () => go("templates"),
               onOpenCharacters: () => go("characters"),
             }}
           >

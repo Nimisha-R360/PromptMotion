@@ -2,7 +2,7 @@ import { ActionError } from "@agents/actions-error";
 
 /**
  * Shared contract of the generation services (diagram ⑦): every provider turns a written shot prompt into media bytes.
- * No LLM here — the shot writer (agents/flow/shot-writer.ts) writes the prompt, the critic (agents/flow/critic.ts)
+ * No LLM here — the video / character services write the prompt (agents/services: spec → compiler), the critic (agents/subagents/critic)
  * checks the result.
  */
 
@@ -18,6 +18,13 @@ export interface MediaRequest {
   seed?: number;
   /** the model the user picked for this media kind (backend/lib/media-models.ts ids, e.g. "veo-3.1") */
   model?: string;
+  /** video, frames mode: public URL of the first frame (and, where the model supports it, the last) */
+  firstFrameUrl?: string;
+  lastFrameUrl?: string;
+  /** image edit: public URLs of the picture(s) to edit / follow */
+  imageUrls?: string[];
+  /** "quality" picks the model's top tier where it has one (Veo 3.1 Quality); default "fast" */
+  quality?: "fast" | "quality";
 }
 
 export interface MediaProgress {
@@ -44,6 +51,17 @@ export interface MediaResult {
   seconds?: number;
   elapsedMs: number;
   seed?: number;
+  /** served from the gateway's result cache (no generation, no cost) */
+  cached?: boolean;
+  /** the model that was asked for when another one made this take (it failed on the provider's side) */
+  fallbackFrom?: string;
+  /** what the provider charged, in its credits, when it reports it (Kie.ai creditsConsumed). After the take loop:
+   *  the total of every attempt, rejected ones included */
+  credits?: number;
+  /** set by the take loop: how many attempts it took */
+  attempts?: number;
+  /** what the critic verified before the take was accepted (set by the take loop) */
+  review?: { checks: string[]; safe: boolean };
 }
 
 export type ProgressFn = (p: MediaProgress) => void;

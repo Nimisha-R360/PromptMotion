@@ -15,8 +15,10 @@ import { activeCloud } from "@agents/llm-providers";
  */
 export interface MemoryProfile {
   kind: "local" | "cloud";
-  /** recent messages replayed to the model each turn (short-term memory) */
+  /** recent messages replayed to the model each turn (short-term memory), at most */
   window: number;
+  /** …and at most about this many characters of them (memory/window.ts: trimmed in steps, for the prompt cache) */
+  windowChars: number;
   /** long-term memories recalled per turn because they match the message (at most) */
   maxMemories: number;
   /** a match must also reach this share of the best match's relevance (0 = keep every match above the floor) */
@@ -39,6 +41,7 @@ export interface MemoryProfile {
 const LOCAL: MemoryProfile = {
   kind: "local",
   window: 10,
+  windowChars: 6_000,
   maxMemories: 6,
   // a 3B model is confused by noise: only matches close to the best one
   relativeCutoff: 0.6,
@@ -55,6 +58,8 @@ const LOCAL: MemoryProfile = {
 const CLOUD: MemoryProfile = {
   kind: "cloud",
   window: 30,
+  // ≈ 15K tokens of conversation, cached after its first turn: long tool outputs can't crowd out the rest
+  windowChars: 60_000,
   maxMemories: 20,
   // Claude uses extra context well: every memory above the floor, up to 20
   relativeCutoff: 0,

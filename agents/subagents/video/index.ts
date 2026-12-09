@@ -19,6 +19,13 @@ export interface VideoJob {
   checks?: readonly string[];
   /** tries in all (default 3) */
   maxAttempts?: number;
+  /** frames mode: the first (and, where the model takes one, last) frame, as public URLs */
+  firstFrameUrl?: string;
+  lastFrameUrl?: string;
+  /** the model's Quality tier where it has one */
+  quality?: "fast" | "quality";
+  /** reference picture of the character, for the critic's "likeness" check */
+  reference?: { data: Buffer; mime: string };
 }
 
 export type VideoHooks = TakeHooks;
