@@ -44,7 +44,7 @@ export interface MediaModels {
 /**
  * The default model per media kind (new videos, the image and video agents without an admin choice):
  *   image  Nano Banana 2.1: the newest Nano Banana, good quality at the lowest price (4 credits a picture)
- *   video  Veo 3.1 (Kie's fast tier, 720p, 4–8 s, with sound): the best quality per credit for short shots
+ *   video  Veo 3.1 (Kie's Lite tier, 720p, 4–8 s, with sound): the best quality per credit for short shots
  */
 export const DEFAULT_MEDIA_MODELS: MediaModels = { image: "nano-banana-2.1", video: "veo-3.1" };
 
@@ -57,7 +57,7 @@ export function estimateMediaCredits(kind: "image" | "video", modelId: string, s
   const clamp = (lo: number, hi: number, d: number) => Math.min(hi, Math.max(lo, Math.round(seconds ?? d)));
   switch (modelId) {
     case "veo-3.1":
-      return quality === "quality" ? 250 : 60; // veo3 / veo3_fast: one price for 4, 6 or 8 s
+      return 30; // veo3_lite (Kie.ai turned veo3 / veo3_fast off): one price for 4, 6 or 8 s
     case "kling-4.0":
       return 28.5 * clamp(3, 30, 5);
     case "kling-4.0-flash":

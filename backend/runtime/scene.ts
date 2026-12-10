@@ -145,6 +145,11 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
       backdrop = h("video") as HTMLVideoElement;
       Object.assign(backdrop, { src: spec.backdrop.src, muted: true, playsInline: true, preload: "auto", loop: false });
       backdrop.setAttribute("aria-hidden", "true");
+      // it plays by itself while the video plays (see its track): stopped once its slide is hidden or playback pauses
+      const clip = backdrop;
+      clip.addEventListener("timeupdate", () => {
+        if (el.style.visibility === "hidden" || !document.body.classList.contains("pm-playing")) clip.pause();
+      });
       layer.appendChild(backdrop);
     }
     bg.after(layer);
@@ -502,7 +507,15 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
         else if (film) {
           const d = film.duration;
           const target = Number.isFinite(d) && d > 0 ? Math.max(0, tt) % d : Math.max(0, tt);
-          if (Math.abs(film.currentTime - target) > scrub) film.currentTime = target;
+          if (!recording && document.body.classList.contains("pm-playing")) {
+            // playing: the clip plays by itself and is moved only when it drifts. Seeking it on every frame never lets
+            // a seek finish (generated clips have few keyframes), so no picture was ever drawn: a plain background
+            if (film.paused) film.play().catch(() => {});
+            if (!film.seeking && Math.abs(film.currentTime - target) > 0.35) film.currentTime = target;
+          } else {
+            if (!film.paused) film.pause();
+            if (Math.abs(film.currentTime - target) > scrub) film.currentTime = target;
+          }
         }
         filmEl.style.transform = `scale(${(1.02 + 0.06 * Math.min(1, Math.max(0, tt) / span)).toFixed(4)})`;
       },

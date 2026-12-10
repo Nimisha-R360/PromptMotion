@@ -19,6 +19,8 @@ export interface StyleBible {
   grade: string;
   era: string;
   avoid: string[];
+  /** the story world: the one place and recurring elements every scene shares (the shot writer uses it; "" = none) */
+  world?: string;
 }
 
 /** Compiler version: stored on every take, bumped when a template changes. */

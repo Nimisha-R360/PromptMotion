@@ -4,6 +4,7 @@ import path from "node:path";
 import { nanoid } from "nanoid";
 import sharp from "sharp";
 import { exec, one, query, DATA_DIR } from "@/lib/db";
+import { signProjectView } from "@/lib/signed";
 import type { SlideSpec } from "@/runtime/types";
 import type { MediaAsset } from "@/lib/types";
 
@@ -129,11 +130,16 @@ async function assetDataUri(ref: string, projectId: string, cache = true): Promi
   return uri;
 }
 
-/** Address of a stored file on this server (the studio preview streams a stock video instead of inlining it). */
+/**
+ * Address of a stored file on this server (the studio preview streams a stock video instead of inlining it). It
+ * carries a signed view token: the preview runs in a sandboxed (opaque-origin) iframe, which never sends the
+ * SameSite=Strict session cookie, so without it the media route answers 401 and the background stays blank.
+ */
 async function assetUrl(ref: string, projectId: string): Promise<string | undefined> {
   const id = ref.slice("asset:".length);
   const row = await one<{ file: string }>(`SELECT file FROM assets WHERE id = $1 AND project_id = $2`, [id, projectId]);
-  return row && fs.existsSync(row.file) ? `/api/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(id)}` : undefined;
+  if (!row || !fs.existsSync(row.file)) return undefined;
+  return `/api/projects/${encodeURIComponent(projectId)}/media/${encodeURIComponent(id)}?view=${encodeURIComponent(await signProjectView(projectId, 6 * 3600))}`;
 }
 
 /** A stored file's type, name and origin (null `source` = the user's own upload). */

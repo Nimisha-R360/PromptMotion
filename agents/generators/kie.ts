@@ -69,8 +69,8 @@ const ROUTES: Record<MediaKind, Record<string, Route>> = {
       model: "veo-3-1",
       input: (r) => ({
         prompt: r.prompt,
-        // the Quality tier costs ~4x the Fast one (backend/lib/media-models.ts)
-        model: r.quality === "quality" ? "veo3" : "veo3_fast",
+        // Kie.ai turned the Fast (veo3_fast) and Quality (veo3) tiers off: every tier runs on Lite (veo3_lite)
+        model: "veo3_lite",
         // frames mode: the first (and optional last) frame, as on the film page (backend/lib/film/requests.ts)
         ...(r.firstFrameUrl
           ? { generation_type: "FIRST_AND_LAST_FRAMES_2_VIDEO", image_urls: [r.firstFrameUrl, ...(r.lastFrameUrl ? [r.lastFrameUrl] : [])] }

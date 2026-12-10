@@ -21,7 +21,7 @@ import { CancelledError, throwIfCancelled } from "@agents/cancel";
 import { assertSafe, slideWords } from "@agents/moderation";
 import { leaksPrompt, sanitize } from "@agents/injection";
 import { ensureCoverage, keepCopyForStyleFeedback, markUngrounded, userText } from "@agents/grounding";
-import type { MediaKind } from "@agents/generate";
+import { mediaStatus, type MediaKind } from "@agents/generate";
 import { runAnimationAgent } from "@agents/subagents";
 import { generateSceneMedia, shotApproved, type SceneBackdrop } from "@agents/services/video";
 import { projectOwnerId } from "@backend/lib/access";
@@ -119,7 +119,7 @@ export async function approveOutline(projectId: string) {
  * stopped, or Image / Video was picked after it was designed); a redesign keeps the background it has (a new one is
  * made with generateMedia), and a generated background the user removed stays removed.
  */
-export async function designSlide(projectId: string, index: number, feedback: string | undefined, r: Reporter, opts: { background?: MediaKind; description?: string } = {}) {
+export async function designSlide(projectId: string, index: number, feedback: string | undefined, r: Reporter, opts: { background?: MediaKind; description?: string; early?: boolean } = {}) {
   let project = await need(projectId);
   if (!project.slides[index]) throw new ActionError(`Slide ${index + 1} does not exist (the video has ${project.slides.length} slides).`);
   if (project.stage !== "designing" && project.stage !== "complete") throw new ActionError("Approve the outline first.");
@@ -142,6 +142,12 @@ export async function designSlide(projectId: string, index: number, feedback: st
   // is set once one is, and stays when the user removes it)
   const needsBackground = !prevBackdrop && !!opts.background && (!project.slides[index].spec || !project.slides[index].brief.shot);
   const backdrop = prevBackdrop?.src ? (prevBackdrop.kind ?? "video") : needsBackground ? opts.background : undefined;
+  // Slides output (`opts.early`): the environment is generated while the designer works, laid out for the outline's layout
+  const slideId = project.slides[index].id;
+  const early =
+    needsBackground && opts.background && opts.early
+      ? earlyBackdrop(projectId, slideId, index, opts.background, opts.description, { layout: project.slides[index].brief.layout ?? "hero" }, r)
+      : undefined;
   const res = await runAnimationAgent({
     context: project,
     index,
@@ -160,7 +166,10 @@ export async function designSlide(projectId: string, index: number, feedback: st
   res.spec = markUngrounded(res.spec, userText(project, feedback)).slide;
   await assertSafe(slideWords(res.spec, res.brief), "slide");
   if (leaksPrompt(slideWords(res.spec, res.brief), DESIGNER_SYSTEM)) throw new ActionError(LEAKED);
-  if (res.brief) await updateSlideBrief(projectId, index, res.brief);
+  // the early environment is finished before the brief is saved, so the shot record it wrote to the brief is kept
+  const earlyMade = early ? await early : undefined;
+  if (early) EARLY.delete(slideId);
+  if (res.brief) await updateSlideBrief(projectId, index, early ? { ...res.brief, shot: (await need(projectId)).slides[index].brief.shot ?? res.brief.shot } : res.brief);
   // an Onda card the user added stays when the AI redesigns the slide
   const prevCard = project.slides[index].spec?.card;
   if (prevCard && !res.spec.card) res.spec.card = prevCard;
@@ -182,6 +191,7 @@ export async function designSlide(projectId: string, index: number, feedback: st
   // the background stays when the slide is redesigned; a slide without one gets a generated one (Image / Video
   // output, see needsBackground), else on its first design the stock video its outline asked for
   if (prevSpec?.backdrop) res.spec.backdrop = prevSpec.backdrop;
+  else if (early) res.spec.backdrop = earlyMade;
   else if (needsBackground && opts.background) res.spec.backdrop = await generatedBackdrop(projectId, index, opts.background, opts.description, res.spec, r);
   else if (!prevSpec) res.spec.backdrop = await autoBackdrop(project, index, res.spec, r);
   // a generated video background: the slide lasts as long as its clip
@@ -485,6 +495,38 @@ async function generatedBackdrop(projectId: string, index: number, kind: MediaKi
 }
 
 /**
+ * Environments started early (Slides output), by slide id: one that is still running or finished when its slide's
+ * design failed is reused by the next design of that slide, so it isn't generated (and paid for) twice. A stopped or
+ * failed run is dropped.
+ */
+const EARLY = new Map<number, { kind: MediaKind; made: Promise<Backdrop | undefined> }>();
+
+function earlyBackdrop(projectId: string, slideId: number, index: number, kind: MediaKind, description: string | undefined, design: Pick<SlideSpec, "layout">, r: Reporter): Promise<Backdrop | undefined> {
+  const kept = EARLY.get(slideId);
+  if (kept?.kind === kind) return kept.made;
+  const made = generatedBackdrop(projectId, index, kind, description, design, r);
+  EARLY.set(slideId, { kind, made });
+  // nothing made (or stopped): the next design tries again; also no unhandled rejection when the design failed first
+  const drop = () => EARLY.get(slideId)?.made === made && EARLY.delete(slideId);
+  made.then((b) => b || drop(), drop);
+  return made;
+}
+
+/** Slides output: layouts whose environment is a video clip (opening and closing); every other slide gets a picture. */
+const VIDEO_ENVIRONMENT = new Set<Layout>(["hero", "closing"]);
+
+/**
+ * The environment behind a slide in Slides output: a generated picture (the renderer moves it with a slow push-in);
+ * a video clip for the opening and closing slides; none when media generation isn't set up.
+ */
+async function environmentKind(layout: Layout | undefined): Promise<MediaKind | undefined> {
+  const status = await mediaStatus().catch(() => null);
+  if (layout && VIDEO_ENVIRONMENT.has(layout) && status?.video.ready) return "video";
+  if (status?.image.ready) return "image";
+  return status?.video.ready ? "video" : undefined;
+}
+
+/**
  * A new background for a slide (the "New background" button, the agent's generate_media): a generated image or video
  * clip behind the slide's animated design, by the video service (agents/services/video): style bible → cast → shot
  * spec → compiler → image / video agent (gateway + critic) → project asset. Only the background changes (the slide's
@@ -512,17 +554,23 @@ export async function generateMedia(projectId: string, index: number, kind: Medi
 export const generateClip = (projectId: string, index: number, prompt: string | undefined, r: Reporter) => generateMedia(projectId, index, "video", { description: prompt }, r);
 
 /**
- * Design a slide (scene) for the project's output mode (the chat's Slides / Image / Video selector). The agents stay
- * separate:
- *   slides → the slide designer only (animated slide: words, layout, charts, effects from its libraries); no image /
- *            video agent runs
- *   image / video → the slide designer makes the animated slide and, on its first design, the image / video agent
- *            makes the image / video clip behind it
+ * Design a slide (scene) for the project's output mode (the chat's Slides / Image / Video selector). The slide designer
+ * makes the animated slide (words, layout, charts, effects from its libraries); on its first design the video service
+ * makes the story background behind it (style bible + story world → shot writer → image / video agent), so the
+ * backgrounds tell the deck's story from slide to slide:
+ *   slides → a generated environment (see environmentKind: a picture, a video clip on the opening / closing slide),
+ *            made while the slide is designed; without media generation the slide is designed as before (no error:
+ *            its outline's stock footage, if any)
+ *   image / video → an image / a video clip (an error in the chat when it can't be made)
  * `feedback` redesigns the slide and keeps its background.
  */
 export async function designScene(projectId: string, index: number, feedback: string | undefined, r: Reporter) {
   const project = await need(projectId);
-  if (project.output === "slides") return designSlide(projectId, index, feedback, r);
+  if (project.output === "slides") {
+    const slide = project.slides[index];
+    const kind = slide ? await environmentKind(slide.spec?.layout ?? slide.brief.layout) : undefined;
+    return designSlide(projectId, index, feedback, r, kind ? { background: kind, early: true } : {});
+  }
   return designSlide(projectId, index, feedback, r, { background: project.output });
 }
 

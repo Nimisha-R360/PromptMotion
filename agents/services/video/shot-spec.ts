@@ -73,13 +73,20 @@ function sceneLines(p: Project, index: number): string {
     .join("\n");
 }
 
-/** Per-call context (after the cached static prompt): the style, the cast's handles, what to avoid. */
+/** The whole story, scene by scene (titles only): every shot is written knowing where its scene sits in the story. */
+function storyLine(p: Project): string {
+  const scenes = p.slides.slice(0, 16).map((s, i) => `${i + 1}. ${neutralise(s.spec?.title ?? s.brief.title).slice(0, 70)}`);
+  return scenes.length > 1 ? `THE STORY, scene by scene:\n${scenes.join("\n")}` : "";
+}
+
+/** Per-call context (after the cached static prompt): the style, the story world, the cast's handles, what to avoid. */
 function dynamicPart(ctx: SpecContext, kind: MediaKind): string {
   return [
     kind === "video"
       ? `This shot becomes a VIDEO clip: put a real camera move in "camera" (never "static") and the movement in "action".`
       : `This shot becomes a STILL image: "camera" is "static".`,
     `STYLE BIBLE (added by the compiler, don't restate it): ${ctx.bible.look}; palette ${ctx.bible.palette.join(", ")}.`,
+    ctx.bible.world ? `STORY WORLD (every scene happens here; keep it recognisably the same place, and let it change as the story moves on): ${ctx.bible.world}` : "",
     ctx.cast.length ? `CAST (use only these handles, never describe their looks): ${ctx.cast.map((c) => c.handle).join(", ")}` : "CAST: none (no named characters).",
     ctx.avoid.length ? `THE USER REJECTED SIMILAR SHOTS BEFORE, because: ${ctx.avoid.map((a) => neutralise(a).slice(0, 160)).join(" | ")}` : "",
   ]
@@ -103,7 +110,7 @@ export function ruleSpec(p: Project, index: number, kind: MediaKind, ctx: SpecCo
     subject: neutralise(subject).slice(0, 200),
     // without a model the user's feedback can only be passed on as words
     action: neutralise(sanitize(opts.feedback)).slice(0, 200),
-    setting: "",
+    setting: neutralise(ctx.bible.world ?? "").slice(0, 240),
     composition,
     camera: kind === "video" ? "slow camera push in, smooth motion" : "static",
     lighting: "",
@@ -124,7 +131,7 @@ async function writeMany(p: Project, indices: number[], kind: MediaKind, ctx: Sp
       const res = await structured({
         prompt: SHOT_SPEC,
         dynamic: dynamicPart(ctx, kind),
-        user: [request, `Write one shot spec for each of these scenes (use the scene number):`, ...indices.map((i) => sceneLines(p, i)), `Return {"shots":[...]}.`].join("\n"),
+        user: [request, storyLine(p), `Write one shot spec for each of these scenes (use the scene number):`, ...indices.map((i) => sceneLines(p, i)), `Return {"shots":[...]}.`].join("\n"),
         schema: BATCH,
         maxTokens: Math.min(6000, 220 * indices.length + 200),
         temperature: 0.6,
@@ -161,6 +168,7 @@ async function writeOne(
       dynamic: dynamicPart(ctx, kind),
       user: [
         request,
+        storyLine(p),
         sceneLines(p, index),
         prev ? `Previous scene: "${neutralise(prev.spec?.title ?? prev.brief.title).slice(0, 120)}"` : "",
         opts.description ? dataBlock("WHAT THE USER WANTS TO SEE", opts.description) : "",

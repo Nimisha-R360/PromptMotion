@@ -165,7 +165,7 @@ export function stateBlock(p: Project, inView: number, shots: Shot[] = []): stri
     `title: ${neutralise(p.title)} | source: ${p.mode === "upload" ? "uploaded slides" : "prompt"} | theme: ${p.theme} | mood: ${p.mood}`,
     hasStartOptions(p.options) ? `chosen at start: ${startOptionsLabel(p.options)}` : "",
     `stage: ${stage} | waiting for: ${waiting} | slide in view: ${inView + 1}`,
-    `output: ${p.output === "slides" ? "animated slides only (the slide designer; no generated image / video unless the user asks for one with generate_media)" : `animated slides, each over a generated background ${p.output === "video" ? "video clip" : "image"} (a slide's first design makes it; redesigning keeps it; generate_media makes a new one)`}`,
+    `output: ${p.output === "slides" ? "animated slides, each over a generated background environment that shows its moment of the deck's story (a picture; a video clip on the opening and closing slides), when media generation is set up (a slide's first design makes it; redesigning keeps it; generate_media makes a new one)" : `animated slides, each over a generated background ${p.output === "video" ? "video clip" : "image"} (a slide's first design makes it; redesigning keeps it; generate_media makes a new one)`}`,
     p.slides.length ? `slides:\n${lines.join("\n")}` : "slides: none yet",
     media.length ? `MEDIA uploaded by the user:\n${media.join("\n")}` : "",
     shotLines(shots),

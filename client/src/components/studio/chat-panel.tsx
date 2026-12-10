@@ -49,7 +49,7 @@ export function askMedia(studio: Studio, index: number, kind: "image" | "video")
 }
 
 const OUTPUTS: { id: OutputMode; label: string; icon: LucideIcon; hint: string }[] = [
-  { id: "slides", label: "Slides", icon: Presentation, hint: "Animated slides: text, charts and effects" },
+  { id: "slides", label: "Slides", icon: Presentation, hint: "Animated slides: text, charts and effects, over a generated background environment that tells the story (when media generation is set up)" },
   { id: "image", label: "Image", icon: ImageIcon, hint: "Each slide gets a generated image, with its words laid out around it" },
   { id: "video", label: "Video", icon: Clapperboard, hint: "Each slide gets a generated video clip, with its words laid out around it" },
 ];

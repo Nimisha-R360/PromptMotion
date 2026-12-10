@@ -199,7 +199,7 @@ export function PreviewPanel({
 
       {/* player, and the slide's quick actions under it */}
       <div className="pm-grid-bg relative isolate flex min-w-0 min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-hidden p-2 @2xl/preview:p-4 @5xl/preview:p-6">
-        {ambientOn && src && <AmbientGlow theme={theme} scene={view === "all" ? playback.scene : previewIndex} playing={playback.playing} />}
+        {ambientOn && src && <AmbientGlow theme={theme} playing={playback.playing} />}
         {(() => {
           const screen = (
             <>
@@ -303,22 +303,17 @@ export function PreviewPanel({
 }
 
 const AMBIENT_KEY = "pm:ambient";
-/** where the colour pools sit for each scene (cycled), so the light moves when the video changes scene */
-const AMBIENT_SPOTS = [
-  ["12% 30%", "88% 70%", "50% 50%"],
-  ["85% 25%", "15% 75%", "50% 50%"],
-  ["20% 80%", "80% 20%", "50% 50%"],
-  ["90% 55%", "10% 45%", "50% 50%"],
-] as const;
+/** where the colour pools sit: the same for every slide, so the light stays steady when the video changes slide */
+const AMBIENT_SPOT = ["12% 30%", "88% 70%", "50% 50%"] as const;
 
 /** Ambient mode: blurred pools of the theme's colours spilling out around the player, brighter while the video plays. */
-function AmbientGlow({ theme, scene, playing }: { theme?: Theme; scene: number; playing: boolean }) {
-  const [a, b, c] = AMBIENT_SPOTS[scene % AMBIENT_SPOTS.length];
+function AmbientGlow({ theme, playing }: { theme?: Theme; playing: boolean }) {
+  const [a, b, c] = AMBIENT_SPOT;
   const colors = theme ? [theme.accent, theme.accent2, theme.bg2] : ["var(--primary)", "var(--primary)", "var(--muted)"];
   return (
     <div aria-hidden className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-      {/* keyed by scene: each scene's light fades in over the previous one */}
-      <div key={scene} className={cn("pm-ambient-in absolute inset-0 transition-opacity duration-1000", playing ? "opacity-100" : "opacity-75")}>
+      {/* one layer for the whole video (not re-created per slide): it fades in once and never blinks on a slide change */}
+      <div className={cn("pm-ambient-in absolute inset-0 transition-opacity duration-1000", playing ? "opacity-100" : "opacity-75")}>
         <div
           className="pm-ambient absolute inset-0 blur-[70px]"
           style={{

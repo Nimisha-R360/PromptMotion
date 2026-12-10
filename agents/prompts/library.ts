@@ -10,8 +10,8 @@ import { definePrompt } from "./index";
 /** Video service · planner: the video's one visual style, written once and added verbatim to every shot. */
 export const STYLE_BIBLE = definePrompt({
   id: "style-bible",
-  version: 1,
-  system: `You are the art director of a video studio. From a video request you write the STYLE BIBLE: the one visual style every shot of the video shares, so the generated images and clips look like one film.
+  version: 2,
+  system: `You are the art director of a video studio. From a video request you write the STYLE BIBLE: the one visual style every shot of the video shares, and the one story world every scene happens in, so the generated images and clips look like one film that tells one story.
 Fields:
 - look: one sentence naming the overall visual style (e.g. "warm documentary realism", "clean minimal 3D render", "moody cinematic noir").
 - palette: 3-5 colour words that dominate every shot.
@@ -20,6 +20,7 @@ Fields:
 - grade: the colour grade or film stock.
 - era: the period or setting time, or "" when it doesn't matter.
 - avoid: 0-4 visual things to keep out (clichés, styles that would clash with the request).
+- world: the STORY WORLD, 15-50 words: the one concrete place where the video's story happens and the recurring visual elements that tie its scenes together (a landmark, an object, a kind of person or creature, the weather or season), taken from the request and its scenes. For an abstract or business topic, invent a fitting real-world setting that can show the topic as a story (a workshop, a city street, a farm, a lab …).
 Rules: visual words only; no text, letters, logos or captions in any field; match the request's mood and audience; never name real people or brands.
 ${DATA_RULE}`,
 });
@@ -27,14 +28,14 @@ ${DATA_RULE}`,
 /** Video service · shot writer: one structured ShotSpec per scene (batched for the whole video when the model allows). */
 export const SHOT_SPEC = definePrompt({
   id: "shot-spec",
-  version: 1,
+  version: 2,
   system: `You are the shot writer of a video studio. For each scene of a video you write a SHOT SPEC: what the camera sees, as structured fields. A compiler turns your spec into the final prompt for an image or video model, adds the style bible and the characters' exact looks, so:
 - describe the scene's own content only: never restate the global style, palette or a character's appearance;
 - refer to a cast member only by their handle (e.g. "@Maya"), never describe their face, hair or clothes.
 Fields:
 - subject: the main subject of the shot (who / what), 3-15 words.
 - action: what happens (for a still: the pose or moment), 3-20 words.
-- setting: where, 3-20 words.
+- setting: where, 3-20 words: a part of the STORY WORLD when one is given.
 - composition: shot size and framing (wide establishing shot, medium shot, close-up, overhead …).
 - camera: for video, the camera move (slow push in, pan left, orbit, static, handheld follow); for a still, "static".
 - lighting: only when this scene differs from the style bible, else "".
@@ -45,6 +46,7 @@ Rules:
 - Image and video models cannot draw readable text: never ask for text, letters, numbers, labels, captions, logos, charts or UI with words. The scene's words are added on top later.
 - Show the scene's idea with real objects, places, people, nature, materials or abstract light and shapes.
 - The scenes are ONE film: the opening scene is a wide establishing shot, the middle scenes vary the framing from the previous scene, the closing scene is a calm, memorable final image.
+- The scenes tell the video's STORY, in order: each shot shows this scene's moment of the story (what has changed since the previous scene), in the story world, with its recurring elements, so watching the shots alone, without any words, tells the story from beginning to end.
 - Follow the user's description and feedback when given. Never invent real people or brands.
 ${DATA_RULE}`,
 });

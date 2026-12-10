@@ -14,7 +14,7 @@ import type { Project } from "@backend/lib/types";
 
 /**
  * Style bible (video service · planner, project memory): the video's ONE visual style — look, palette, lighting,
- * lens, grade, era — written once per request and stored as project data (project_style). The compiler adds it
+ * lens, grade, era — and its story world (the place and recurring elements every scene shares) — written once per request and stored as project data (project_style). The compiler adds it
  * verbatim to every shot, so the generated images and clips read as one film. A new outline (different request or
  * mood) writes a new one. Without a model (offline, limit reached, invalid twice) a rule-based bible from the mood is
  * used, so generation never waits on it.
@@ -29,6 +29,7 @@ const SCHEMA = z.object({
   grade: text(100),
   era: text(60),
   avoid: z.array(text(60)).transform((a) => a.filter(Boolean).slice(0, 4)),
+  world: z.string().optional().transform((s) => (s ?? "").replace(/\s+/g, " ").trim().slice(0, 300)),
 });
 
 const MOOD_PALETTE: Record<string, string[]> = {
@@ -49,6 +50,7 @@ export function ruleBible(mood: string): StyleBible {
     grade: "one consistent colour grade",
     era: "",
     avoid: [],
+    world: "",
   };
 }
 
@@ -67,12 +69,12 @@ export async function ensureStyleBible(project: Project): Promise<StoredBible> {
     `SELECT bible, prompt_version, source, source_hash FROM project_style WHERE project_id = $1`,
     [project.id],
   );
-  // a rule-based bible is replaced as soon as a model can write the real one
-  if (row && row.source_hash === basis && row.source === "llm") return { bible: row.bible, promptVersion: row.prompt_version, source: row.source };
+  // a rule-based bible is replaced as soon as a model can write the real one (and one from before the story world, too)
+  if (row && row.source_hash === basis && row.source === "llm" && row.bible.world !== undefined) return { bible: row.bible, promptVersion: row.prompt_version, source: row.source };
 
   let out: StoredBible;
   try {
-    const scenes = project.slides.slice(0, 12).map((s, i) => `${i + 1}. ${neutralise(s.brief.title).slice(0, 80)}`);
+    const scenes = project.slides.slice(0, 12).map((s, i) => `${i + 1}. ${neutralise(s.brief.title).slice(0, 80)}${s.brief.goal ? ` — ${neutralise(s.brief.goal).slice(0, 100)}` : ""}`);
     const res = await structured({
       prompt: STYLE_BIBLE,
       user: [
@@ -85,18 +87,18 @@ export async function ensureStyleBible(project: Project): Promise<StoredBible> {
         .filter(Boolean)
         .join("\n"),
       schema: SCHEMA,
-      maxTokens: 400,
+      maxTokens: 520,
       temperature: 0.5,
       purpose: "design",
       agent: "style-bible",
     });
     // the bible goes into every media prompt: checked once here (the gateway checks each compiled prompt too)
-    await assertSafe([res.value.look, ...res.value.palette, res.value.lighting, res.value.lens, res.value.grade, res.value.era].join("\n"), "request");
+    await assertSafe([res.value.look, ...res.value.palette, res.value.lighting, res.value.lens, res.value.grade, res.value.era, res.value.world].join("\n"), "request");
     out = { bible: res.value, promptVersion: res.promptVersion, source: "llm" };
   } catch (e) {
     if (e instanceof CancelledError) throw e;
     console.warn("[style-bible] model unavailable, using the rule-based style:", (e as Error).message);
-    if (row && row.source_hash === basis) return { bible: row.bible, promptVersion: row.prompt_version, source: row.source };
+    if (row && row.source_hash === basis && row.bible.world !== undefined) return { bible: row.bible, promptVersion: row.prompt_version, source: row.source };
     out = { bible: ruleBible(project.mood), promptVersion: `${promptTag(STYLE_BIBLE)}+rule`, source: "rule" };
   }
   await exec(
