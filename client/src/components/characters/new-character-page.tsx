@@ -22,21 +22,19 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useMediaModels } from "@/hooks/use-media-models";
-import { api, mediaUrl } from "@/lib/api";
+import { api, mediaUrl, type CharacterBatch, type CharacterTake } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { CharacterForm, IMAGE_TYPES, MAX_IMAGE, type Draft } from "./characters-page";
 import type { MediaAsset, ProjectSummary } from "@backend/lib/types";
 
-/** Predefined character themes: picking one fills the prompt box with its sample prompt. */
-const THEMES: { id: string; title: string; blurb: string; icon: LucideIcon; tint: string; prompt: string }[] = [
+/** Predefined character themes: clicking one has the agent write a new character of it (the archetypes live in the character service). */
+const THEMES: { id: string; title: string; blurb: string; icon: LucideIcon; tint: string }[] = [
   {
     id: "eccentric",
     title: "The Eccentric",
     blurb: "Unforgettable quirky humans. Magnetic scene-stealers with offbeat charm.",
     icon: Wand2,
     tint: "from-orange-400/80 to-pink-500/80",
-    prompt:
-      "A quirky, unforgettable person in their 40s with wild copper hair styled into two curled horns, pale freckled skin, bright curious eyes, wearing an oversized pink inflatable collar over a cream shirt. Playful, theatrical expression, studio portrait on a plain white background.",
   },
   {
     id: "professional",
@@ -44,8 +42,6 @@ const THEMES: { id: string; title: string; blurb: string; icon: LucideIcon; tint
     blurb: "Clean cut, well spoken, competent",
     icon: BriefcaseBusiness,
     tint: "from-slate-300/80 to-slate-500/80",
-    prompt:
-      "A confident professional in their 30s with short natural hair, warm brown skin, calm direct gaze, wearing a crisp white chef's jacket. Clean, well-groomed look, neutral expression, studio portrait on a plain light grey background.",
   },
   {
     id: "wildcard",
@@ -53,8 +49,6 @@ const THEMES: { id: string; title: string; blurb: string; icon: LucideIcon; tint
     blurb: "Beyond human, anything can be a character, right?",
     icon: Bot,
     tint: "from-violet-400/80 to-amber-500/80",
-    prompt:
-      "A faceted humanoid robot with a translucent purple crystal head, glowing teal eyes and an ornate golden ruffled collar. Curious, slightly mischievous presence, studio portrait on a plain white background.",
   },
   {
     id: "familiar",
@@ -62,8 +56,6 @@ const THEMES: { id: string; title: string; blurb: string; icon: LucideIcon; tint
     blurb: "Grounded and authentic, a relatable anchor for your story",
     icon: UserRound,
     tint: "from-emerald-400/70 to-stone-500/80",
-    prompt:
-      "A grounded, authentic man in his 50s with short dark hair, a weathered tanned face and kind eyes, wearing a worn olive field jacket. Warm, trustworthy expression, natural light, portrait on a plain white background.",
   },
   {
     id: "wicked",
@@ -71,8 +63,6 @@ const THEMES: { id: string; title: string; blurb: string; icon: LucideIcon; tint
     blurb: "Powerful antagonistic figures that command the screen",
     icon: Flame,
     tint: "from-zinc-500/80 to-red-600/80",
-    prompt:
-      "A commanding antagonist in their 30s with a sharp black bob and a single white streak, pale skin, piercing cold stare, wearing a high-necked black coat. Composed, intimidating presence, dramatic studio portrait on a plain white background.",
   },
   {
     id: "fantastical",
@@ -80,8 +70,6 @@ const THEMES: { id: string; title: string; blurb: string; icon: LucideIcon; tint
     blurb: "Ethereal, dreamlike beings fusing the human and the mythical",
     icon: Crown,
     tint: "from-sky-300/80 to-indigo-400/80",
-    prompt:
-      "An ethereal being with luminous porcelain skin, silver-white slicked-back hair and pale icy eyes, wearing a sculpted collar of crystal-like ice shards. Serene, otherworldly expression, studio portrait on a plain white background.",
   },
 ];
 
@@ -94,14 +82,29 @@ const FORMATS = [
 ] as const;
 type FormatId = (typeof FORMATS)[number]["id"];
 
-/** the image agent isn't integrated yet */
-const AGENT_PENDING = "The image agent isn't connected yet, so characters can't be generated from a prompt.";
+/** pictures the image agent makes per request (the user keeps one) */
+const TAKES = 2;
+/** the shape of the generated picture for each format (as the character service makes it) */
+const TAKE_ASPECT: Record<FormatId, string> = { portrait: "aspect-[3/4]", "half-body": "aspect-[3/4]", "full-body": "aspect-[9/16]", sheet: "aspect-video" };
+/** a description is at most this long; a prompt the agent wrote can be longer */
+const MAX_DESCRIBE = 600;
+const MAX_PROMPT = 2000;
+
+/** An image generation in progress or done: its status, then the takes to pick from. */
+interface Run {
+  status: string;
+  name?: string;
+  batch?: CharacterBatch;
+  format: FormatId;
+}
 
 /**
- * New character (/characters/new): build a reusable character. Pick a predefined theme (it fills the prompt box with a
- * sample prompt) or describe one from scratch, choose the format and image model, and send: the image agent will write
- * the final prompt and generate the character (not integrated yet: for now sending offers to create the character
- * without an image). Upload or Add from project create one from an existing picture right away.
+ * New character (/characters/new): build a reusable character in two steps.
+ *   1. Click a template (its sample prompt) or describe one and press Enter: the character agent writes the image
+ *      prompt, typed into the prompt box word by word. Nothing is generated yet.
+ *   2. The user reads and edits it, then presses Enter: the image agent makes the takes from that exact prompt, and the
+ *      user keeps one: it becomes the character.
+ * Upload or Add from project create one from an existing picture right away.
  */
 export function NewCharacterPage({ onBack }: { onBack: () => void }) {
   const models = useMediaModels().image;
@@ -111,27 +114,107 @@ export function NewCharacterPage({ onBack }: { onBack: () => void }) {
   const [model, setModel] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [fromProject, setFromProject] = useState(false);
+  const [run, setRun] = useState<Run | null>(null);
+  const [keeping, setKeeping] = useState<string | null>(null);
+  /** step 1 running: the agent is typing the prompt into the box */
+  const [writing, setWriting] = useState(false);
+  /** step 1 done: the box holds the agent's prompt (maybe edited); Enter generates the image from it */
+  const [written, setWritten] = useState<{ name: string } | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  /** names the agent already gave per template on this page: the next click makes a different character */
+  const madeRef = useRef<Record<string, string[]>>({});
   const fileRef = useRef<HTMLInputElement>(null);
+  const generating = !!run && !run.batch;
+  const busy = writing || generating;
+  // leaving the page stops what is still running
+  useEffect(() => () => abortRef.current?.abort(), []);
   // the design's default (Nano Banana 2.1) when the catalog has it, else the catalog's first image model
   const modelId = model ?? models.find((m) => m.id === "nano-banana-2.1")?.id ?? models[0]?.id ?? "";
   const modelName = models.find((m) => m.id === modelId)?.name ?? modelId;
 
+  /** step 1: the character agent writes the image prompt, typed into the box word by word (no description: a new character of the template) */
+  const writePrompt = async (description: string, themeId: string | null) => {
+    if ((!description.trim() && !themeId) || busy) return;
+    const before = prompt;
+    const fromTemplate = !description.trim() && themeId ? themeId : null;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setWriting(true);
+    setWritten(null);
+    setRun(null);
+    setPrompt("");
+    try {
+      const res = await api.writeCharacterPrompt(
+        { prompt: description.trim(), format, theme: themeId ?? undefined, model: modelId || undefined, avoid: fromTemplate ? madeRef.current[fromTemplate] : undefined },
+        { onToken: (text) => setPrompt((p) => p + text) },
+        controller.signal,
+      );
+      setPrompt(res.prompt);
+      setWritten({ name: res.name });
+      if (fromTemplate) madeRef.current[fromTemplate] = [...(madeRef.current[fromTemplate] ?? []), res.name].slice(-8);
+    } catch (e) {
+      // what was in the box comes back so nothing is lost
+      setPrompt(description || before);
+      if ((e as Error).name !== "AbortError") toast.error((e as Error).message);
+    } finally {
+      setWriting(false);
+      if (abortRef.current === controller) abortRef.current = null;
+    }
+  };
+
+  /** step 2: the image agent makes the takes from the prompt in the box, as the user left it */
+  const start = async () => {
+    if (!prompt.trim() || busy || !written) return;
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setRun({ status: "Starting…", format });
+    try {
+      const batch = await api.generateCharacter(
+        { prompt: prompt.trim(), approved: true, name: written.name, format, theme: theme ?? undefined, model: modelId || undefined, count: TAKES },
+        { onStatus: (text) => setRun((r) => r && { ...r, status: text }) },
+        controller.signal,
+      );
+      setRun((r) => r && { ...r, batch, name: batch.name, status: "" });
+      if (batch.failed) toast.info(`${batch.failed} take${batch.failed > 1 ? "s" : ""} couldn't be made.`);
+    } catch (e) {
+      setRun(null);
+      if ((e as Error).name === "AbortError") return;
+      toast.error((e as Error).message, { action: { label: "Create without image", onClick: () => openForm({}) } });
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+    }
+  };
+  const stop = () => {
+    abortRef.current?.abort();
+    setRun(null);
+  };
+  /** keep one take: it becomes the new character */
+  const keep = async (take: CharacterTake) => {
+    setKeeping(take.id);
+    try {
+      await api.pickCharacterTake(take.id);
+      toast.success(`Created ${take.name}`);
+      onBack();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setKeeping(null);
+    }
+  };
+
+  /** a template: the agent writes a new character of it on every click (nothing is generated yet) */
   const pickTheme = (id: string) => {
-    const t = THEMES.find((x) => x.id === id)!;
     setTheme(id);
-    setPrompt(t.prompt);
+    void writePrompt("", id);
   };
   const openForm = (from: Partial<Draft>) =>
     setDraft({ character: null, title: "New character", hint: "A name, how they look, and a clear reference picture.", description: prompt.trim() || undefined, ...from });
 
-  /** send: the image agent will write the final prompt and generate the character here */
+  /** Enter: a description gets its prompt written first; a written (and maybe edited) prompt is generated */
   const generate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!prompt.trim()) return;
-    toast.info(AGENT_PENDING, {
-      description: `${FORMATS.find((f) => f.id === format)!.label} · ${modelName}`,
-      action: { label: "Create without image", onClick: () => openForm({}) },
-    });
+    if (written) void start();
+    else void writePrompt(prompt, theme);
   };
   const upload = (f: File | undefined) => {
     if (!f) return;
@@ -166,14 +249,28 @@ export function NewCharacterPage({ onBack }: { onBack: () => void }) {
                 <button
                   type="button"
                   aria-pressed={on}
+                  disabled={busy}
                   onClick={() => pickTheme(t.id)}
                   className={cn(
-                    "flex w-full items-center gap-3 rounded-2xl bg-card p-3 text-left transition-colors hover:bg-accent/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    "flex w-full items-center gap-3 rounded-2xl bg-card p-3 text-left transition-colors hover:bg-accent/60 disabled:pointer-events-none disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                     on && "bg-accent ring-2 ring-primary",
                   )}
                 >
-                  <span className={cn("flex size-24 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br", t.tint)} aria-hidden>
+                  <span className={cn("relative flex size-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-gradient-to-br", t.tint)} aria-hidden>
                     <t.icon className="size-9 text-white" strokeWidth={1.5} />
+                    {/* the template's thumbnail (a portrait made from its sample prompt); the gradient and icon show if it can't load */}
+                    <img
+                      src={`/character-templates/${t.id}.webp`}
+                      alt=""
+                      width={96}
+                      height={96}
+                      loading="lazy"
+                      decoding="async"
+                      className="absolute inset-0 size-full object-cover"
+                      onError={(e) => {
+                        e.currentTarget.hidden = true;
+                      }}
+                    />
                   </span>
                   <span className="min-w-0">
                     <span className="block text-sm font-medium">{t.title}</span>
@@ -189,17 +286,22 @@ export function NewCharacterPage({ onBack }: { onBack: () => void }) {
         <form onSubmit={generate} className="mx-auto mt-4 w-full max-w-[576px] rounded-2xl border border-border/80 bg-card p-3">
           <textarea
             value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
+            onChange={(e) => {
+              setPrompt(e.target.value);
+              // an emptied box starts over: the next Enter writes a new prompt
+              if (!e.target.value.trim()) setWritten(null);
+            }}
+            readOnly={writing}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 e.currentTarget.form?.requestSubmit();
               }
             }}
-            placeholder="Describe your character..."
-            aria-label="Describe your character"
-            maxLength={600}
-            rows={2}
+            placeholder={writing ? "Writing the prompt…" : "Describe your character..."}
+            aria-label={written ? "The image prompt: edit it, then press Enter to generate the image" : "Describe your character"}
+            maxLength={written || writing ? MAX_PROMPT : MAX_DESCRIBE}
+            rows={written || writing ? 7 : 2}
             className="w-full resize-none bg-transparent px-1.5 text-sm outline-none placeholder:text-muted-foreground"
           />
           <div className="mt-2 flex items-center gap-2">
@@ -242,11 +344,65 @@ export function NewCharacterPage({ onBack }: { onBack: () => void }) {
                 </DropdownMenuRadioGroup>
               </DropdownMenuContent>
             </DropdownMenu>
-            <Button type="submit" size="icon" variant="ghost" className="size-8 rounded-full bg-muted" aria-label="Generate the character" title="Generate the character" disabled={!prompt.trim()}>
+            <Button
+              type="submit"
+              size="icon"
+              variant="ghost"
+              className="size-8 rounded-full bg-muted"
+              aria-label={written ? "Generate the image" : "Write the prompt"}
+              title={written ? "Generate the image" : "Write the prompt"}
+              disabled={!prompt.trim() || busy}
+            >
               <ArrowRight />
             </Button>
           </div>
+          {(writing || written) && (
+            <p className="mt-2 flex items-center gap-2 px-1.5 text-xs text-muted-foreground" aria-live="polite">
+              {writing ? (
+                <>
+                  <Loader2 className="size-3.5 animate-spin" /> The agent is writing the prompt…
+                  <Button type="button" variant="ghost" size="sm" className="ml-auto h-6 rounded-full px-2.5 text-xs" onClick={stop}>
+                    Stop
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="size-3.5 text-primary" /> Prompt written by the agent: read it, edit it if you like, then press Enter to generate the image.
+                </>
+              )}
+            </p>
+          )}
         </form>
+
+        {run && (
+          <section aria-label="Generated character" aria-live="polite" className="mx-auto mt-4 w-full max-w-[576px] rounded-2xl border border-border/80 bg-card p-4">
+            <div className="flex items-center gap-2 text-sm">
+              {generating ? <Loader2 className="size-4 animate-spin text-muted-foreground" /> : <Sparkles className="size-4 text-primary" />}
+              <span className="min-w-0 flex-1 truncate">{generating ? run.status : `${run.name ?? "Your character"}: pick the take to keep`}</span>
+              {generating ? (
+                <Button type="button" variant="ghost" size="sm" className="h-7 rounded-full px-3 text-xs" onClick={stop}>
+                  Stop
+                </Button>
+              ) : (
+                <Button type="button" variant="ghost" size="sm" className="h-7 rounded-full px-3 text-xs" onClick={() => void start()} disabled={!prompt.trim() || !written}>
+                  Generate again
+                </Button>
+              )}
+            </div>
+            {run.batch && (
+              <ul className="mt-3 grid grid-cols-2 gap-3">
+                {run.batch.takes.map((take, i) => (
+                  <li key={take.id} className="flex flex-col gap-2">
+                    <img src={take.image} alt={`Take ${i + 1} of ${take.name}`} className={cn("w-full rounded-xl bg-muted object-cover", TAKE_ASPECT[run.format])} />
+                    <Button type="button" size="sm" className="rounded-xl" onClick={() => void keep(take)} disabled={!!keeping}>
+                      {keeping === take.id ? <Loader2 className="animate-spin" /> : null} Use this
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
         <div className="mx-auto mt-4 grid w-full max-w-[576px] grid-cols-2 gap-2">
           <Button variant="secondary" className="h-10 rounded-xl" onClick={() => fileRef.current?.click()}>

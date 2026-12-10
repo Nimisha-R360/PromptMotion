@@ -232,7 +232,124 @@ export const api = {
   updateCharacter: (id: string, body: { name?: string; description?: string; image?: File | null }) =>
     request(`/api/characters/${encodeURIComponent(id)}`, { method: "PATCH", body: characterForm(body) }).then(json<Character>),
   deleteCharacter: (id: string) => request(`/api/characters/${encodeURIComponent(id)}`, { method: "DELETE" }).then(json<void>),
+  /** step 1: the character agent writes the image prompt (from the description / template), streamed word by word */
+  writeCharacterPrompt: (body: CharacterPromptInput, h: CharacterPromptHandlers, signal?: AbortSignal) => streamCharacterPrompt(body, h, signal),
+  /** step 2: the image agent makes the takes from the prompt the user approved (`approved`) */
+  generateCharacter: (body: CharacterGenerateInput, h: CharacterStreamHandlers, signal?: AbortSignal) => streamCharacterTakes(body, h, signal),
+  /** keep one take: it becomes a new character */
+  pickCharacterTake: (takeId: string, name?: string) =>
+    post(`/api/characters/takes/${encodeURIComponent(takeId)}/pick`, name ? { name } : {}).then(json<{ characterId: string }>),
 };
+
+export interface CharacterPromptInput {
+  /** the description; empty for a template click (the template decides the character) */
+  prompt: string;
+  format: "portrait" | "half-body" | "full-body" | "sheet";
+  /** the template picked on the New character page */
+  theme?: string;
+  model?: string;
+  /** template clicks: names already made from this template, so the agent makes a different character */
+  avoid?: string[];
+}
+
+export interface CharacterGenerateInput extends CharacterPromptInput {
+  count?: number;
+  /** `prompt` is the image prompt the user read (and maybe edited): it is used as it is */
+  approved?: boolean;
+  /** the name the agent gave the character */
+  name?: string;
+}
+
+export interface CharacterPromptHandlers {
+  onStatus?: (text: string) => void;
+  /** the next words of the prompt, as the agent sends them */
+  onToken?: (text: string) => void;
+}
+
+/** A generated picture of the character, waiting to be picked (expires after a day). */
+export interface CharacterTake {
+  id: string;
+  name: string;
+  /** address of the picture */
+  image: string;
+  model: string;
+}
+
+export interface CharacterBatch {
+  batchId: string;
+  name: string;
+  /** the prompt sent to the image model */
+  prompt: string;
+  via: "llm" | "rule" | "user";
+  takes: CharacterTake[];
+  /** takes that couldn't be made */
+  failed: number;
+}
+
+export interface CharacterStreamHandlers {
+  onStatus?: (text: string) => void;
+  /** the prompt sent to the image model (before the pictures) */
+  onPrompt?: (written: { prompt: string; name: string; via: "llm" | "rule" | "user" }) => void;
+}
+
+/** POST to a character SSE endpoint: every event goes to `on`; resolves with the `done` event's data. */
+async function readCharacterStream<T>(url: string, body: unknown, on: (event: string, data: { text?: string }) => void, signal?: AbortSignal): Promise<T> {
+  const res = await request(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
+  if (!res.ok || !res.body) await json(res);
+  const reader = res.body!.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  let result: T | null = null;
+  let error: string | null = null;
+  for (;;) {
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (e) {
+      if (isAbort(e)) throw e;
+      throw offline();
+    }
+    if (chunk.done) break;
+    buf += dec.decode(chunk.value, { stream: true });
+    let sep: number;
+    while ((sep = buf.indexOf("\n\n")) >= 0) {
+      const raw = buf.slice(0, sep);
+      buf = buf.slice(sep + 2);
+      const event = raw.match(/^event: (.*)$/m)?.[1];
+      const dataLine = raw.match(/^data: (.*)$/m)?.[1];
+      if (!event || !dataLine) continue;
+      const data = JSON.parse(dataLine);
+      if (event === "done") result = data as T;
+      else if (event === "error") error = data.message;
+      else on(event, data);
+    }
+  }
+  if (error) throw new ApiError(500, "generation_failed", error);
+  if (!result) throw new ApiError(500, "generation_failed", "The stream ended unexpectedly");
+  return result;
+}
+
+const streamCharacterPrompt = (body: CharacterPromptInput, h: CharacterPromptHandlers, signal?: AbortSignal) =>
+  readCharacterStream<{ prompt: string; name: string; via: "llm" | "rule" }>(
+    "/api/characters/prompt",
+    body,
+    (event, data) => {
+      if (event === "status") h.onStatus?.(data.text ?? "");
+      else if (event === "token") h.onToken?.(data.text ?? "");
+    },
+    signal,
+  );
+
+const streamCharacterTakes = (body: CharacterGenerateInput, h: CharacterStreamHandlers, signal?: AbortSignal) =>
+  readCharacterStream<CharacterBatch>(
+    "/api/characters/generate",
+    body,
+    (event, data) => {
+      if (event === "status") h.onStatus?.(data.text ?? "");
+      else if (event === "prompt") h.onPrompt?.(data as { prompt: string; name: string; via: "llm" | "rule" | "user" });
+    },
+    signal,
+  );
 
 /** A reusable character (backend/lib/characters.ts): name, look and reference image, kept in the user's character library. */
 export interface Character {

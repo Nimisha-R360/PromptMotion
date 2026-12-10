@@ -5,6 +5,7 @@ import { nanoid } from "nanoid";
 import sharp from "sharp";
 import { DATA_DIR, one, query } from "@/lib/db";
 import { MediaRejectedError, mediaMime, safeMedia } from "@/lib/assets";
+import { VOICE_IDS } from "@/lib/voice/voices";
 
 /**
  * Reusable characters (Google Flow's "ingredients"): a user creates a character once — a name, a written look and a
@@ -16,6 +17,10 @@ export interface Character {
   id: string;
   name: string;
   description: string;
+  /** the character's voice (a voice id from lib/voice/voices.ts), or null for none */
+  voice: string | null;
+  /** optional character info: personality, quirks, mannerisms */
+  info: string;
   /** address of the reference image, or null when it has none yet */
   image: string | null;
   createdAt: string;
@@ -25,6 +30,7 @@ export interface Character {
 const DIR = path.join(DATA_DIR, "characters");
 export const MAX_NAME = 60;
 export const MAX_DESCRIPTION = 600;
+export const MAX_INFO = 1000;
 /** per user */
 export const MAX_CHARACTERS = 50;
 /** a reference image upload */
@@ -44,6 +50,8 @@ interface Row {
   id: string;
   name: string;
   description: string;
+  voice: string | null;
+  info: string;
   file: string | null;
   created_at: string;
   updated_at: string;
@@ -53,6 +61,8 @@ const toCharacter = (r: Row): Character => ({
   id: r.id,
   name: r.name,
   description: r.description,
+  voice: r.voice,
+  info: r.info,
   // the update time busts the browser's cache when the image is replaced
   image: r.file ? `/api/characters/${encodeURIComponent(r.id)}/image?v=${encodeURIComponent(r.updated_at)}` : null,
   createdAt: r.created_at,
@@ -102,16 +112,19 @@ async function writeImage(id: string, png: Buffer): Promise<string> {
 const removeFile = (file: string | null | undefined) => file && fs.rmSync(file, { force: true });
 
 export async function listCharacters(userId: string): Promise<Character[]> {
-  const rows = await query<Row>(`SELECT id, name, description, file, created_at, updated_at FROM characters WHERE user_id = $1 ORDER BY created_at`, [userId]);
+  const rows = await query<Row>(`SELECT id, name, description, voice, info, file, created_at, updated_at FROM characters WHERE user_id = $1 ORDER BY created_at`, [userId]);
   return rows.map(toCharacter);
 }
 
 export async function getCharacter(userId: string, id: string): Promise<Character | null> {
-  const row = await one<Row>(`SELECT id, name, description, file, created_at, updated_at FROM characters WHERE id = $1 AND user_id = $2`, [id, userId]);
+  const row = await one<Row>(`SELECT id, name, description, voice, info, file, created_at, updated_at FROM characters WHERE id = $1 AND user_id = $2`, [id, userId]);
   return row ? toCharacter(row) : null;
 }
 
-export async function createCharacter(userId: string, input: { name: string; description?: string; image?: Buffer }): Promise<Character> {
+/** a stored voice: a known voice id, else none */
+const cleanVoice = (v: string | null | undefined) => (v && (VOICE_IDS as readonly string[]).includes(v) ? v : null);
+
+export async function createCharacter(userId: string, input: { name: string; description?: string; voice?: string | null; info?: string; image?: Buffer }): Promise<Character> {
   const name = clean(input.name, MAX_NAME);
   if (!name) throw new CharacterError(400, "invalid_name", "Give the character a name.");
   const count = (await one<{ n: number }>(`SELECT COUNT(*) AS n FROM characters WHERE user_id = $1`, [userId]))?.n ?? 0;
@@ -120,9 +133,9 @@ export async function createCharacter(userId: string, input: { name: string; des
   const file = input.image ? await writeImage(id, input.image) : null;
   try {
     const row = await one<Row>(
-      `INSERT INTO characters (id, user_id, name, description, file) VALUES ($1, $2, $3, $4, $5)
-       RETURNING id, name, description, file, created_at, updated_at`,
-      [id, userId, name, clean(input.description, MAX_DESCRIPTION), file],
+      `INSERT INTO characters (id, user_id, name, description, file, voice, info) VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, name, description, voice, info, file, created_at, updated_at`,
+      [id, userId, name, clean(input.description, MAX_DESCRIPTION), file, cleanVoice(input.voice), (input.info ?? "").trim().slice(0, MAX_INFO)],
     );
     return toCharacter(row!);
   } catch (e) {
@@ -132,16 +145,26 @@ export async function createCharacter(userId: string, input: { name: string; des
 }
 
 /** Change a character's name, look or image (`image: null` removes it). */
-export async function updateCharacter(userId: string, id: string, patch: { name?: string; description?: string; image?: Buffer | null }): Promise<Character> {
+export async function updateCharacter(userId: string, id: string, patch: { name?: string; description?: string; voice?: string | null; info?: string; image?: Buffer | null }): Promise<Character> {
   const old = await one<{ file: string | null }>(`SELECT file FROM characters WHERE id = $1 AND user_id = $2`, [id, userId]);
   if (!old) throw new CharacterError(404, "not_found", "Character not found");
   const name = patch.name === undefined ? undefined : clean(patch.name, MAX_NAME);
   if (name === "") throw new CharacterError(400, "invalid_name", "Give the character a name.");
   const file = patch.image === undefined ? old.file : patch.image ? await writeImage(id, patch.image) : null;
   const row = await one<Row>(
-    `UPDATE characters SET name = COALESCE($3, name), description = COALESCE($4, description), file = $5, updated_at = now()
-     WHERE id = $1 AND user_id = $2 RETURNING id, name, description, file, created_at, updated_at`,
-    [id, userId, name ?? null, patch.description === undefined ? null : clean(patch.description, MAX_DESCRIPTION), file],
+    `UPDATE characters SET name = COALESCE($3, name), description = COALESCE($4, description), file = $5,
+       voice = CASE WHEN $6 THEN $7 ELSE voice END, info = COALESCE($8, info), updated_at = now()
+     WHERE id = $1 AND user_id = $2 RETURNING id, name, description, voice, info, file, created_at, updated_at`,
+    [
+      id,
+      userId,
+      name ?? null,
+      patch.description === undefined ? null : clean(patch.description, MAX_DESCRIPTION),
+      file,
+      patch.voice !== undefined,
+      cleanVoice(patch.voice),
+      patch.info === undefined ? null : patch.info.trim().slice(0, MAX_INFO),
+    ],
   );
   if (file !== old.file) removeFile(old.file);
   return toCharacter(row!);

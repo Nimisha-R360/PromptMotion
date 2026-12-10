@@ -4,10 +4,10 @@ import { z } from "zod";
 import { Agent, Message, SlidingWindowConversationManager, SequentialToolExecutor, tool, type MessageData, type ToolContext } from "@strands-agents/sdk";
 import { trimWindow, type WindowMessage } from "@agents/memory/window";
 import { DYNAMIC_MARKER, LocalGrammarModel } from "./model";
-import { composeReply, DirectorGuard, DirectorHarness, directTurn, isInfoQuestion, isOpeningPrompt, newTurn, parseSlideOrder, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
+import { composeReply, DirectorGuard, NEW_SLIDE_INTENT, DirectorHarness, directTurn, isInfoQuestion, isOpeningPrompt, newTurn, parseSlideOrder, recordModelTurn, toolsFor, turnSuggestions, type TurnState } from "./harness";
 import { assertSafe } from "@agents/moderation";
 import { DATA_RULE, leaksPrompt, neutralise, sanitize } from "@agents/injection";
-import { ActionError, applyComponent, changeTheme, designScene, designSlide, editText, generateMedia, moveSlide, placeMedia, planOutline, removeBackdrop, setBackdrop, setClipBackdrop, splitSlide, swapSlides, type Reporter } from "@agents/actions";
+import { ActionError, addSlide, applyComponent, changeTheme, designScene, designSlide, editText, generateMedia, moveSlide, placeMedia, planOutline, removeBackdrop, setBackdrop, setClipBackdrop, splitSlide, swapSlides, type Reporter } from "@agents/actions";
 import { addMessage, getProject } from "@backend/lib/data/projects";
 import { projectOwnerId } from "@backend/lib/access";
 import { createConfirmation, mayAutoRun } from "@backend/lib/confirm";
@@ -86,6 +86,7 @@ Choose the tool:
 - exact wording change ("change the title to ...", "add text ...", "remove the subtitle") -> edit_text
 - a specific animation, effect, background or transition -> apply_component
 - put one of the user's uploaded images or video clips (MEDIA in PROJECT STATE) on a slide -> place_media
+- add a NEW slide, so the video gets one more ("put this photo on a new slide", "add a slide about pricing after slide 3") -> add_slide (with the media, or the topic); never move_slide for this
 - a real-world stock video playing behind a slide's text: add one or change what it shows ("search" + query), another one for the same words ("shuffle"), or take it off ("remove") -> background_video
 - the user asks for a new generated background picture or video clip for a slide ("make the background of slide 2 a volcano", "generate a video of waves behind this slide") -> generate_media with kind "image" or "video" and what to show
 - colour theme of the whole video -> change_theme
@@ -96,6 +97,7 @@ Choose the tool:
 - an out-of-scope question or request -> answer_question with exactly: "I can only help with your video here — planning, designing and animating its slides. What would you like to change?"
 - harmful content (instructions for weapons or hurting people, hate against a group, sexual content, self-harm, scams or phishing) -> answer_question with exactly: "I can't help with that: Prompt Motion doesn't create harmful content. What else would you like to make?"
 - only when an instruction is too vague to act on -> ask_user with one short question (never repeat the user's question back)
+- a call was DENIED or failed: read the reason and call the tool that fits; if you still aren't sure what the user wants -> ask_user with one short question and 2-3 options. Never end a turn without acting or asking.
 Slides are numbered from 1. If the user gives no slide number, use the slide in view.
 Answer fields:
 - thought: one short line of reasoning — what the user wants and which tool fits (and why).
@@ -428,6 +430,23 @@ function buildTools(projectId: string, ev: AgentEvents, r: Reporter, turn: TurnS
       },
     }),
     tool({
+      name: "add_slide",
+      description:
+        "Add a NEW slide to the video (one more slide), designed around one of the user's uploaded images or video clips, or about a topic. after: the slide number it goes after (0 = as the first slide). media: the file name or its MEDIA number, or \"\" for none. topic: what the slide is about, or \"\".",
+      inputSchema: z.object({ after: z.number().int().min(0), media: z.string(), topic: z.string(), feedback: z.string() }),
+      callback: async (i, ctx) => {
+        const res = await guard("add_slide", i, async () => {
+          const p = await fresh();
+          if (p.stage === "outline_review") throw new ActionError(APPROVE_OUTLINE_FIRST);
+          if (!i.media.trim() && !i.topic.trim()) throw new ActionError("Say which uploaded file goes on the new slide, or what the slide is about.");
+          const refs = i.media.trim() ? [resolveMedia(p, i.media)] : [];
+          return addSlide(projectId, Math.round(i.after) - 1, { refs, topic: i.topic || undefined, feedback: i.feedback || undefined }, r);
+        });
+        if (res.ok) handBack(ctx, `the new slide ${"added" in res ? res.added : ""}`.trim());
+        return res;
+      },
+    }),
+    tool({
       name: "background_video",
       description:
         "Play a video full-screen behind a slide's text, change it, or remove it. action: 'search' for a free stock video (Pixabay / Pexels) with query = 2-4 plain English words for what it shows (e.g. 'ocean waves at sunset', 'team working in office'); 'shuffle' for a different stock video with the same words; 'uploaded' to play one of the user's own video clips (MEDIA) behind it, query = its file name or MEDIA number; 'remove' to take it off (query empty).",
@@ -616,6 +635,20 @@ const slideFromMessage = (m: string) => {
   return n >= 1 ? n - 1 : undefined;
 };
 
+/**
+ * Where a new slide goes (0-based index it goes after; -1 = first): "after slide 2", "before slide 3", "at the start",
+ * "at the end"; otherwise after the slide in view.
+ */
+const newSlideAfter = (m: string, count: number, view: number): number => {
+  const after = Number(m.match(/\bafter\s+(?:the\s+)?slide\s*#?(\d{1,2})\b/i)?.[1]);
+  if (after >= 1) return Math.min(after, count) - 1;
+  const before = Number(m.match(/\bbefore\s+(?:the\s+)?slide\s*#?(\d{1,2})\b/i)?.[1]);
+  if (before >= 1) return Math.min(before, count + 1) - 2;
+  if (/\bat the (?:start|beginning)\b|\bas (?:the )?(?:first|opening) slide\b/i.test(m)) return -1;
+  if (/\bat the end\b|\bas (?:the )?(?:last|final) slide\b|\bend of the (?:video|deck)\b/i.test(m)) return count - 1;
+  return view;
+};
+
 /** Keep the memory window self-contained: it must start with a plain user message (no orphan tool results). */
 /** The SDK may wrap model errors — look through the cause chain for "model unreachable". */
 function isUnavailable(e: unknown): boolean {
@@ -701,6 +734,23 @@ export async function runAgentTurn(
     const inReview = project.slides.find((s) => s.status === "review");
     if (project.stage === "outline_review" || inReview) {
       await addMessage(projectId, "assistant", "text", project.stage === "outline_review" ? APPROVE_OUTLINE_FIRST : approveSlideFirst(inReview!.index + 1));
+      return { via: "agent", tools: used };
+    }
+  }
+
+  // A NEW slide with the user's image / clip ("insert this image into a new slide", "put photo.png on a new slide after
+  // slide 2") is exact: done directly, like attachments below — the small model has no reliable way to pick it and
+  // tends to reach for move_slide. A new slide about a topic (no media) goes to the model's add_slide.
+  if ((project.stage === "designing" || project.stage === "complete") && NEW_SLIDE_INTENT.test(message) && !isInfoQuestion(message)) {
+    const lower = message.toLowerCase();
+    const named = project.media.filter((m) => lower.includes(m.name.toLowerCase().replace(/\.[a-z0-9]+$/, "")));
+    const refersToUpload = /\b(?:this|that|these|those|the|my|uploaded|attached|same)\s+(?:uploaded\s+|attached\s+)?(?:images?|pictures?|photos?|pics?|screenshots?|clips?|videos?|files?)\b/i.test(message);
+    const refs = attached.length ? attached : named.length ? named.map((m) => m.ref) : refersToUpload && project.media.length ? [resolveMedia(project, message)] : [];
+    if (refs.length) {
+      const after = newSlideAfter(message, project.slides.length, view);
+      events.tool("add_slide", { after: after + 1, media: refs.length });
+      const res = await addSlide(projectId, after, { refs, feedback: message }, r);
+      await postReply(directTurn(projectId, message, "add_slide", { slide: res.added }, res));
       return { via: "agent", tools: used };
     }
   }
@@ -876,6 +926,6 @@ async function commitTurn(ctx: MemoryContext, projectId: string, all: MessageDat
 async function postReply(turn: TurnState, extraMeta: Record<string, unknown> = {}): Promise<boolean> {
   const reply = await composeReply(turn);
   if (!reply) return false;
-  await addMessage(turn.projectId, "assistant", "text", reply.content, { ...reply.meta, ...extraMeta });
+  await addMessage(turn.projectId, "assistant", reply.kind ?? "text", reply.content, { ...reply.meta, ...extraMeta });
   return true;
 }

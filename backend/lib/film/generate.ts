@@ -3,7 +3,12 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { exec } from "@/lib/db";
+import { exec, one } from "@/lib/db";
+import { ActionError } from "@agents/actions-error";
+import { admitMedia } from "@agents/gateway";
+import { MediaSafetyError } from "@agents/subagents/critic/vision";
+import { preflight, reviewTake } from "@agents/subagents/critic";
+import { withUsage } from "@agents/usage";
 import { createTask, download, KieError, kieCredits, taskInfo, uploadFile } from "@/lib/kie/client";
 import { speak } from "@/lib/voice/tts";
 import {
@@ -40,6 +45,9 @@ import {
  *    result, record what kie.ai says it cost. The browser just reloads the film to see progress.
  *  - A server restart doesn't lose a task: kie.ai keeps running it, and the next time the film is opened the app asks
  *    for its result again (resumeFilm).
+ *  - Pictures and clips go through the model gateway's admission (agents/gateway admitMedia: content safety on the
+ *    prompt, the user's daily quota, a concurrency slot for the "film" service) before the task is created, and every
+ *    result is checked by the critic (file, content safety, no garbled text) before it can be used.
  */
 
 const POLL = { image: 3_000, video: 8_000, voice: 2_000 };
@@ -119,6 +127,15 @@ export async function startStep(filmId: string, kind: FilmItemKind, targets: str
   if (!go.length) return { started: 0, estimate: 0, balance: null, skipped };
   const estimate = go.reduce((t, j) => t + j.credits, 0);
   const paid = !(kind === "voice" && film.settings.voiceEngine === "local");
+  // a required check that can't run (content safety without a vision model) stops the step before anything is spent
+  if (kind !== "voice") {
+    try {
+      await preflight(kind === "clip" ? "video" : "image", checksOf(kind));
+    } catch (e) {
+      if (e instanceof MediaSafetyError) throw new FilmError(503, "safety_unavailable", e.message);
+      throw e;
+    }
+  }
   const balance = paid ? await checkBalance(estimate) : null;
 
   const rows: FilmItemRow[] = [];
@@ -173,11 +190,17 @@ async function runItem(film: Film, row: FilmItemRow) {
     if (row.task_id) return await finishTask(film.id, row, row.task_id);
     if (row.kind === "voice" && row.source === "local") return await localVoice(film, row);
     const req = await requestFor(film, row);
-    const taskId = await createTask(req.model, req.input);
-    await updateItem(row.id, { task_id: taskId });
-    await setParams(row.id, req.prompt, req.model, req.input);
-    await addUsage({ filmId: film.id, itemId: row.id, step: row.kind, model: req.label, taskId, credits: Number(row.credits) });
-    await finishTask(film.id, { ...row, task_id: taskId }, taskId);
+    // pictures and clips: the gateway's admission (prompt safety, quota, a slot) before any credit is spent
+    const release = row.kind === "voice" ? () => {} : await withUsage({ userId: (await ownerOf(film.id)) ?? undefined, service: "film" }, () => admitMedia(row.kind === "clip" ? "video" : "image", req.prompt));
+    try {
+      const taskId = await createTask(req.model, req.input);
+      await updateItem(row.id, { task_id: taskId });
+      await setParams(row.id, req.prompt, req.model, req.input);
+      await addUsage({ filmId: film.id, itemId: row.id, step: row.kind, model: req.label, taskId, credits: Number(row.credits) });
+      await finishTask(film.id, { ...row, task_id: taskId }, taskId);
+    } finally {
+      release();
+    }
   } catch (e) {
     await updateItem(row.id, { status: "failed", error: message(e), credits: 0 });
   } finally {
@@ -185,7 +208,48 @@ async function runItem(film: Film, row: FilmItemRow) {
   }
 }
 
-const message = (e: unknown) => (e instanceof KieError || e instanceof FilmError ? e.message : `Something went wrong: ${(e as Error).message}`.slice(0, 400));
+// refusals from the gateway (unsafe prompt, quota reached) are shown as they are
+const message = (e: unknown) => (e instanceof KieError || e instanceof FilmError || e instanceof ActionError ? e.message : `Something went wrong: ${(e as Error).message}`.slice(0, 400));
+
+/** the film's owner (films made before films had owners have none) */
+const ownerOf = async (filmId: string) => (await one<{ user_id: string | null }>(`SELECT user_id FROM films WHERE id = $1`, [filmId]))?.user_id ?? null;
+
+/**
+ * The critic's checks for a film item: the file is real, the picture is safe, and no garbled text. A product's picture
+ * may show its own label, and a picture whose description quotes words is meant to show them: those skip "no-text".
+ */
+function checksOf(kind: FilmItemKind, opts: { words?: boolean; product?: boolean } = {}): string[] {
+  return ["file", "safe", ...(kind === "clip" || opts.words || opts.product ? [] : ["no-text"])];
+}
+
+/**
+ * The critic on a downloaded picture / clip (the same reviewer as the studio's takes). Returns why it was rejected, or
+ * null when it can be used. A required safety check that couldn't run rejects it; a quality check that can't run
+ * (no vision model) is skipped inside the critic, and an unexpected problem in the critic itself never loses a result
+ * that was already paid for.
+ */
+async function criticReason(filmId: string, row: FilmItemRow, file: string, mime: string, seconds: number | null): Promise<string | null> {
+  const film = await getFilm(filmId);
+  const shot = film?.plan?.shots.find((s) => s.id === row.target);
+  const product = row.kind === "look" && film?.plan?.characters.find((c) => c.id === row.target)?.kind === "product";
+  const words = film?.kind === "image" && !!shot && /"[^"]+"|“[^”]+”/.test(shot.action);
+  const kind = row.kind === "clip" ? "video" : "image";
+  try {
+    const data = await fs.promises.readFile(file);
+    const prompt = (await getItem(filmId, row.id))?.prompt || undefined;
+    const review = await withUsage({ userId: (await ownerOf(filmId)) ?? undefined, service: "film", agent: "critic" }, () =>
+      reviewTake(
+        { kind, prompt, take: { kind, data, mime, provider: "kie", model: row.model ?? "", elapsedMs: 0, ...(seconds ? { seconds } : {}) } },
+        checksOf(row.kind, { words, product }),
+      ),
+    );
+    return review.ok ? null : (review.reason ?? "it didn't pass the check");
+  } catch (e) {
+    if (e instanceof MediaSafetyError) return e.message;
+    console.warn(`[film] critic failed on ${row.id}, keeping the result:`, (e as Error).message);
+    return null;
+  }
+}
 
 async function setParams(itemId: string, prompt: string, model: string, input: Record<string, unknown>) {
   await exec(`UPDATE film_items SET prompt = $2, params = $3 WHERE id = $1`, [itemId, prompt, JSON.stringify({ model, input })]);
@@ -292,6 +356,13 @@ async function finishTask(filmId: string, row: FilmItemRow, taskId: string) {
         const got = await download(url, file);
         const mime = row.kind === "clip" ? "video/mp4" : row.kind === "voice" ? "audio/mpeg" : got.mime.startsWith("image/") ? got.mime : `image/${ext === "png" ? "png" : "jpeg"}`;
         const seconds = row.kind === "clip" || row.kind === "voice" ? await probeSeconds(file) : null;
+        // the critic, before the result can be chosen or used
+        const rejected = row.kind === "voice" ? null : await criticReason(filmId, row, file, mime, seconds);
+        if (rejected) {
+          await fs.promises.rm(file, { force: true });
+          await updateItem(row.id, { status: "failed", error: `Made (and charged), but the check rejected it: ${rejected}. Make it again.`.slice(0, 400), credits: info.credits });
+          return;
+        }
         await updateItem(row.id, { status: "done", file, mime, credits: info.credits, error: null, ...(seconds ? { seconds } : {}) });
         // the newest version is used (the older ones stay, to switch back to)
         await chooseItem(filmId, row.id);

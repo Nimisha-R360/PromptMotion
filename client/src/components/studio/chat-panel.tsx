@@ -8,7 +8,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useMediaModels } from "@/hooks/use-media-models";
 import { cn } from "@/lib/utils";
-import { api, isMediaFile, mediaUrl, type GeneratorStatus, type LlmProvider } from "@/lib/api";
+import { api, isMediaFile, mediaUrl, type Character, type GeneratorStatus, type LlmProvider } from "@/lib/api";
 import type { Studio } from "@/hooks/use-studio";
 import type { Message, OutputMode, Project } from "@backend/lib/types";
 import { hasStartOptions, parseStartOptions, startOptionsLabel } from "@backend/lib/start-options";
@@ -189,6 +189,44 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
   const fileRef = useRef<HTMLInputElement>(null);
   /** images / video clips attached to the next message (the agent animates them and writes the text from the message) */
   const [attached, setAttached] = useState<File[]>([]);
+  /** the user's characters, for @ autocomplete (none when they can't be loaded) */
+  const [characters, setCharacters] = useState<Character[]>([]);
+  /** the open @ autocomplete: where the "@" is, what follows it, and the highlighted option */
+  const [mention, setMention] = useState<{ start: number; query: string; active: number } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api
+      .characters()
+      .then((list) => alive && setCharacters(list))
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const mentionOptions = useMemo(() => {
+    if (!mention) return [];
+    const q = mention.query.toLowerCase();
+    return characters.filter((c) => c.name.toLowerCase().startsWith(q)).slice(0, 6);
+  }, [mention, characters]);
+  /** open / update / close the autocomplete from the text before the caret ("… @Cap" → query "Cap"; names may have spaces) */
+  const trackMention = (value: string, caret: number) => {
+    const m = /(?:^|\s)@([^@\n]{0,40})$/.exec(value.slice(0, caret));
+    if (!m || !characters.length) return setMention(null);
+    setMention((prev) => ({ start: caret - m[1].length - 1, query: m[1], active: prev?.query === m[1] ? prev.active : 0 }));
+  };
+  /** replace "@query" with "@Name " and put the caret after it */
+  const insertMention = (c: Character) => {
+    if (!mention) return;
+    const end = mention.start + 1 + mention.query.length;
+    const next = `${text.slice(0, mention.start)}@${c.name} ${text.slice(end)}`;
+    const caret = mention.start + c.name.length + 2;
+    setText(next);
+    setMention(null);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(caret, caret);
+    });
+  };
 
   const messages = useMemo(() => project?.messages ?? [], [project]);
   useEffect(() => {
@@ -340,7 +378,7 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
       <OutputSelector studio={studio} />
 
       <form
-        className="min-w-0 p-3"
+        className="relative min-w-0 p-3"
         onSubmit={(e) => {
           e.preventDefault();
           submit();
@@ -366,14 +404,78 @@ export function ChatPanel({ studio, llmOnline, llmProvider, onFold }: { studio: 
             setText("");
           }}
         />
+        {mention && mentionOptions.length > 0 && (
+          <ul
+            id="pm-chat-mentions"
+            role="listbox"
+            aria-label="Characters"
+            className="absolute inset-x-3 bottom-full z-20 mb-1 max-h-64 overflow-y-auto rounded-lg border bg-popover p-1 text-popover-foreground shadow-md"
+          >
+            {mentionOptions.map((c, i) => (
+              <li
+                key={c.id}
+                id={`pm-chat-mention-${c.id}`}
+                role="option"
+                aria-selected={i === mention.active}
+                // mousedown, not click: the textarea keeps its focus and caret
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  insertMention(c);
+                }}
+                onMouseEnter={() => setMention((m) => m && { ...m, active: i })}
+                className={cn("flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm", i === mention.active && "bg-accent text-accent-foreground")}
+              >
+                {c.image ? (
+                  <img src={c.image} alt="" className="size-7 shrink-0 rounded-full object-cover" />
+                ) : (
+                  <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium">{c.name[0]?.toUpperCase()}</span>
+                )}
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">@{c.name}</span>
+                  {c.description && <span className="block truncate text-xs text-muted-foreground">{c.description}</span>}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
         <InputGroup>
           <InputGroupTextarea
             ref={inputRef}
             id="pm-chat-input"
             aria-label="Message"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={!!mention && mentionOptions.length > 0}
+            aria-controls="pm-chat-mentions"
+            aria-activedescendant={mention && mentionOptions[mention.active] ? `pm-chat-mention-${mentionOptions[mention.active].id}` : undefined}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              trackMention(e.target.value, e.target.selectionStart);
+            }}
+            onSelect={(e) => trackMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+            onBlur={() => setMention(null)}
             onKeyDown={(e) => {
+              // the @ autocomplete takes the arrow keys, Enter / Tab and Esc while it is open
+              if (mention && mentionOptions.length) {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  const n = mentionOptions.length;
+                  setMention({ ...mention, active: (mention.active + (e.key === "ArrowDown" ? 1 : n - 1)) % n });
+                  return;
+                }
+                if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                  e.preventDefault();
+                  insertMention(mentionOptions[Math.min(mention.active, mentionOptions.length - 1)]);
+                  return;
+                }
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMention(null);
+                  return;
+                }
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 submit();

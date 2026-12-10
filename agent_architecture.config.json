@@ -1,0 +1,2 @@
+{ "flowchart": { "wrappingWidth": 420, "nodeSpacing": 28, "rankSpacing": 60, "padding": 12, "htmlLabels": true, "curve": "basis" },
+  "themeVariables": { "fontSize": "15px" } }

@@ -61,8 +61,6 @@ export function CharactersPage({ session, onNewCharacter }: { session: Session; 
 
   const newCharacter = (from: Partial<Draft> = {}) =>
     setDraft({ character: null, title: "New character", hint: "A name, how they look, and a clear reference picture.", ...from });
-  const myAvatar = () =>
-    setDraft({ character: null, title: "Create my avatar", hint: "Upload a clear photo of yourself, facing the camera, and describe your look.", name: session.name });
   const edit = (c: Character) => setDraft({ character: c, title: `Edit ${c.name}`, hint: "A name, how they look, and a clear reference picture." });
 
   /** the prompt bar: until the image agent exists, a described goal starts a new character from it */
@@ -116,12 +114,6 @@ export function CharactersPage({ session, onNewCharacter }: { session: Session; 
             <button type="button" onClick={onNewCharacter} className={cn(TILE, "items-center justify-center hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none")}>
               <Plus className="size-9 text-foreground/80" strokeWidth={1.5} />
               <span className="absolute inset-x-0 bottom-5 text-center text-sm">New character</span>
-            </button>
-          </li>
-          <li>
-            <button type="button" onClick={myAvatar} className={cn(TILE, "items-center justify-center hover:bg-accent/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none")}>
-              <UserRound className="size-9 fill-foreground/70 text-foreground/70" strokeWidth={1.5} />
-              <span className="absolute inset-x-0 bottom-5 text-center text-sm">Create my avatar</span>
             </button>
           </li>
           {characters?.map((c) => (

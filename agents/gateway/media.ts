@@ -65,7 +65,16 @@ async function checkQuota(kind: MediaKind) {
   const row = owner
     ? await one<{ n: number }>(`SELECT count(*)::int AS n FROM media_usage WHERE ${today} AND user_id = $2`, [kind, owner])
     : await one<{ n: number }>(`SELECT count(*)::int AS n FROM media_usage WHERE ${today} AND user_id IS NULL AND project_id = $2`, [kind, projectId]);
-  if ((row?.n ?? 0) >= limit) throw new QuotaExceededError(kind, limit);
+  // AI films make their pictures and clips as their own kie.ai tasks (recorded per film, not in media_usage): today's
+  // successful ones count towards the same allowance
+  const films = owner
+    ? await one<{ n: number }>(
+        `SELECT count(*)::int AS n FROM film_items i JOIN films f ON f.id = i.film_id
+          WHERE f.user_id = $1 AND i.source = 'kie' AND i.status = 'done' AND i.kind = ANY($2) AND i.created_at >= date_trunc('day', now())`,
+        [owner, kind === "video" ? ["clip"] : ["look", "frame"]],
+      )
+    : null;
+  if ((row?.n ?? 0) + (films?.n ?? 0) >= limit) throw new QuotaExceededError(kind, limit);
 }
 
 // ───────────── concurrency per service ─────────────
@@ -127,6 +136,22 @@ async function recordCacheHit(kind: MediaKind, model: string) {
      VALUES ($1, 'cache', $2, 'success', 0, 0, $3, COALESCE($4::text, (SELECT user_id FROM projects WHERE id = $3)), $5, true)`,
     [kind, model, ctx?.projectId ?? null, ctx?.userId ?? null, ctx?.service ?? null],
   ).catch((e) => console.warn("[gateway] couldn't record a cache hit:", (e as Error).message));
+}
+
+/**
+ * Admission for a generation that a service runs as its own provider task (AI films: a kie.ai task that is polled in
+ * the background and resumed after a restart), so it can't go through gatewayGenerate. The same checks, in the same
+ * order, before any credit is spent: 1. content safety on the prompt the model receives, 3. the user's daily quota,
+ * 4. a concurrency slot for the service (from the usage context, e.g. withUsage({ userId, service: "film" })). The
+ * result cache (2) doesn't apply: only seeded requests are cached. Returns the slot's release: call it when the task
+ * has finished (done or failed).
+ */
+export async function admitMedia(kind: MediaKind, prompt: string): Promise<() => void> {
+  throwIfCancelled();
+  if (!prompt.trim()) throw new GenerationError("There is no description to generate from.");
+  await assertSafe(prompt, "request");
+  await checkQuota(kind);
+  return acquire(usageContext()?.service ?? "video", kind, currentSignal());
 }
 
 /** Generate one image or clip through the gateway (see the module comment for the order of checks). */

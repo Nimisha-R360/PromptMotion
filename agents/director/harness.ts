@@ -167,6 +167,8 @@ const withoutTitles = (message: string, p: Project) =>
     return t.length >= 4 ? m.replace(new RegExp(`\\b${t.replace(/ /g, "\\W+")}\\b`, "gi"), " ") : m;
   }, message);
 /** the user asks to change the order (the guard refuses move_slide without it) */
+/** The user wants an ADDITIONAL slide ("put this image on a new slide", "add a slide about pricing after slide 3"). */
+export const NEW_SLIDE_INTENT = /\b(?:new|another|extra|additional|separate|fresh)\s+slides?\b|\b(?:add|insert|create|make)\s+(?:a|one|1)?\s*slides?\b(?!\s*#?\s*\d)/i;
 export const MOVE_INTENT = /\b(move|put|place|shift|bring|reorder|re-order|rearrange|swap|switch|exchange|order|before|after|first|last|end|start|beginning)\b/i;
 
 const ORDINAL: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10 };
@@ -265,6 +267,8 @@ export function toolsFor<T extends { name: string }>(project: Project, message: 
   if (designing) allowed.add("design_slide");
   if (designing && project.slides.some((s) => s.spec)) ["edit_text", "apply_component", "split_slide", "background_video"].forEach((t) => allowed.add(t));
   if (designing && project.media.length) allowed.add("place_media");
+  // a new slide (with the user's image / clip, or about a topic): only when they ask for one
+  if (designing && NEW_SLIDE_INTENT.test(message)) allowed.add("add_slide");
   // the image / video agents: a generated picture or clip for a slide
   if (designing) allowed.add("generate_media");
   // removing / reordering slides works on the outline and on designed slides alike
@@ -357,6 +361,7 @@ export class DirectorGuard extends InterventionHandler {
     if (name === "move_slide") {
       const n = Number(input.slide);
       const t = Number(input.target);
+      if (NEW_SLIDE_INTENT.test(this.turn.message)) return { type: "deny" as const, reason: "The user wants a NEW slide, not a different order — use add_slide." };
       if (!MOVE_INTENT.test(this.turn.message)) return { type: "deny" as const, reason: "The user did not ask to change the slide order. Act on what they asked." };
       // slides named by title must be the ones involved (moved, or the one it goes before / after)
       const named = slidesNamed(this.turn.message, p);
@@ -471,7 +476,7 @@ export class DirectorHarness implements Plugin {
 // ───────────────────────── reply + suggestions ─────────────────────────
 
 const words = (t: string) => t.toLowerCase().match(/[a-z0-9]+/g) ?? [];
-const TOOL_NAMES = /\b(plan_outline|approve_step|design_slide|edit_text|apply_component|place_media|background_video|generate_media|change_theme|split_slide|delete_slide|move_slide|generate_shot|generate_image|regenerate_shot|edit_image|choose_take|answer_question|ask_user)\b/;
+const TOOL_NAMES = /\b(plan_outline|add_slide|approve_step|design_slide|edit_text|apply_component|place_media|background_video|generate_media|change_theme|split_slide|delete_slide|move_slide|generate_shot|generate_image|regenerate_shot|edit_image|choose_take|answer_question|ask_user)\b/;
 
 /** tools whose reply is built from the action's result (what was removed / the new order) */
 const STRUCTURAL = new Set(["delete_slide", "move_slide", "swap_slides"]);
@@ -580,6 +585,12 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
       return `Shot ${r.shot} now uses take ${r.chosen}. Press Approve in the Shots panel when it's final.`;
     case "change_theme":
       return "The whole video now uses the new theme. Want to compare it with another one?";
+    case "add_slide": {
+      const at = Number(r.added ?? r.slide);
+      return r.media
+        ? `I added a new slide ${at} built around ${String(r.media)}. Want different text on it, or should it sit somewhere else?`
+        : `I added a new slide ${at}. What should it say — or should I move it somewhere else?`;
+    }
     case "split_slide":
       return `Slide ${n} was too full, so it's now two slides (${n} and ${n + 1}).`;
     case "delete_slide": {
@@ -600,11 +611,41 @@ function templateReply(c: TurnState["calls"][number], p: Project): string {
 }
 
 /**
+ * A guard / action refusal is written for the model ("DENIED: The user did not ask … — use add_slide"). For the user it
+ * becomes a question: the part of the reason that is about them, in their words, and an invitation to say more.
+ */
+export function clarifyingQuestion(error: string): string {
+  const reason = error
+    .replace(/^\s*(?:Error:\s*)?DENIED:\s*/i, "")
+    .replace(/\s*Do not repeat it\.?/gi, "")
+    .split(/(?<=[.!?])\s+|\s+—\s+/)
+    .filter((part) => part && !TOOL_NAMES.test(part) && !/^(?:act on what|use those slide numbers|use slide numbers)/i.test(part.trim()))
+    .join(" ")
+    .replace(/\bThe user (?:did not|didn't) ask\b/gi, "it doesn't look like you asked")
+    .replace(/\bthe user's\b/gi, "your")
+    .replace(/\bThe user (wants|named|needs)\b/gi, (_, v: string) => `you ${v === "wants" ? "want" : v === "needs" ? "need" : v}`)
+    .replace(/\bthe user\b/gi, "you")
+    .replace(/[.\s]+$/, "")
+    .trim();
+  const lead = reason ? `I want to get this right before I change anything: ${reason[0].toLowerCase()}${reason.slice(1)}.` : "I want to get this right before I change anything.";
+  return `${lead} What would you like me to do?`;
+}
+
+/** Answers to a clarifying question: the model's own ideas for this message first, then ones that fit the request and the project. */
+function clarifyingOptions(turn: TurnState, p: Project): string[] {
+  const view = p.currentIndex + 1;
+  const fromRequest: string[] = [];
+  if (/\b(images?|pictures?|photos?|clips?|videos?|media|files?)\b/i.test(turn.message) && p.media.length) fromRequest.push("Add it as a new slide", `Put it on slide ${view}`);
+  else if (NEW_SLIDE_INTENT.test(turn.message)) fromRequest.push(`Add a new slide after slide ${view}`);
+  return withoutApprove([...cleanSuggestions([...turn.suggestions, ...fromRequest], turn.message), ...defaultSuggestions(p)]).filter((s, i, all) => all.indexOf(s) === i).slice(0, 3);
+}
+
+/**
  * The agent's conversational message for the turn, or null when a tool already answered (answer_question /
  * ask_user). Facts are on the review cards the actions post; this adds the human side: what was done and why,
  * plus clickable next steps.
  */
-export async function composeReply(turn: TurnState): Promise<{ content: string; meta: Record<string, unknown> } | null> {
+export async function composeReply(turn: TurnState): Promise<{ content: string; meta: Record<string, unknown>; kind?: "question" } | null> {
   const p = await getProject(turn.projectId);
   if (!p || turn.answered) return null;
   const done = turn.calls.filter((c) => c.ok);
@@ -619,9 +660,9 @@ export async function composeReply(turn: TurnState): Promise<{ content: string; 
 
   if (!done.length) {
     if (!failed.length) return null; // the caller posts its own "not sure" question
-    // every attempt was refused: tell the user why instead of failing silently
-    const why = failed[failed.length - 1].error ?? "";
-    return { content: `I couldn't do that yet: ${why.replace(/\s*Do not repeat it\.?/, "")}`.trim(), meta: { suggestions: defaultSuggestions(p).slice(0, 3) } };
+    // every attempt was refused: don't end the conversation on an internal reason — ask the user what they meant,
+    // with answers they can click (the conversation goes on from their reply)
+    return { kind: "question", content: clarifyingQuestion(failed[failed.length - 1].error ?? ""), meta: { suggestions: clarifyingOptions(turn, p) } };
   }
   // slide removal / reordering: the reply states exactly what changed (from the action's result), never the model's guess
   const last = done[done.length - 1];

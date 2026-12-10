@@ -279,13 +279,13 @@ export async function replaceSlides(projectId: string, briefs: SlideBrief[]) {
   });
 }
 
-/** Insert a new (already designed, in-review) slide right after `afterIndex`, shifting later slides down. */
-export async function insertSlideAfter(projectId: string, afterIndex: number, brief: SlideBrief, spec: SlideSpec) {
+/** Insert a new in-review slide right after `afterIndex` (-1: first), shifting later slides down. `spec` null: not designed yet. */
+export async function insertSlideAfter(projectId: string, afterIndex: number, brief: SlideBrief, spec: SlideSpec | null) {
   await tx(async (db) => {
     // two-step shift keeps UNIQUE(project_id, idx) satisfied
     await exec(`UPDATE slides SET idx = -(idx + 1) WHERE project_id = $1 AND idx > $2`, [projectId, afterIndex], db);
     await exec(`UPDATE slides SET idx = -idx WHERE project_id = $1 AND idx < 0`, [projectId], db);
-    await exec(`INSERT INTO slides (project_id, idx, brief, spec, status, revision) VALUES ($1, $2, $3, $4, 'review', 1)`, [projectId, afterIndex + 1, json(brief), json(spec)], db);
+    await exec(`INSERT INTO slides (project_id, idx, brief, spec, status, revision) VALUES ($1, $2, $3, $4, 'review', 1)`, [projectId, afterIndex + 1, json(brief), spec ? json(spec) : null], db);
     await touch(projectId, db);
   });
 }

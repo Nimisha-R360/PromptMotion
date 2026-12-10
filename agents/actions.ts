@@ -475,6 +475,42 @@ export async function placeMedia(projectId: string, index: number, refs: string[
   return { ...(await designSlide(projectId, index, feedback?.trim() || `Present the uploaded ${pick[0].kind === "video" ? "clip" : "image"} ${names} with an animated scene.`, r)), media: names };
 }
 
+/**
+ * Add a NEW slide right after `afterIndex` (-1: as the first slide) and design it: around the user's uploaded image(s) /
+ * clip when `refs` are given, else about `topic`. It is left in review like every design. If the design fails, the
+ * empty slide is taken out again, so the video never keeps a blank slide.
+ */
+export async function addSlide(projectId: string, afterIndex: number, opts: { refs?: string[]; topic?: string; feedback?: string }, r: Reporter) {
+  const project = await need(projectId);
+  if (project.stage !== "designing" && project.stage !== "complete") throw new ActionError("Approve the outline first.");
+  const after = Math.min(Math.max(-1, afterIndex), project.slides.length - 1);
+  const media = (opts.refs ?? []).map((ref) => project.media.find((m) => m.ref === ref)).filter((m): m is NonNullable<typeof m> => !!m);
+  if (opts.refs?.length && !media.length) throw new ActionError("That media file was not found — attach it again.");
+  // one clip, or a set of pictures (a clip can't share a scene with pictures)
+  const pick = media.length ? (media[0].kind === "video" ? [media[0]] : media.filter((m) => m.kind === "image")) : [];
+  const topic = sanitize(opts.topic ?? "").trim();
+  await assertSafe(`${topic}\n${opts.feedback ?? ""}`, "request");
+  const title = topic || (pick.length ? pick[0].name.replace(/\.[a-z0-9]+$/i, "").replace(/[-_]+/g, " ").trim() : "") || "New slide";
+  const brief: SlideBrief = {
+    title: title.slice(0, 120),
+    goal: opts.feedback?.trim() || topic || undefined,
+    ...(pick.length ? { layout: pick[0].kind === "video" ? "split-image" : "showcase", image: pick[0].ref, images: pick.length > 1 ? pick.map((m) => m.ref) : undefined } : {}),
+  };
+  r.status("designing", `Adding a new slide ${after + 2}…`);
+  await insertSlideAfter(projectId, after, brief, null);
+  const index = after + 1;
+  const names = pick.map((m) => m.name).join(", ");
+  const feedback =
+    opts.feedback?.trim() || (pick.length ? `Present the uploaded ${pick[0].kind === "video" ? "clip" : "image"} ${names} with an animated scene.` : `A new slide about ${title}.`);
+  try {
+    const res = await designSlide(projectId, index, feedback, r);
+    return { ...res, added: index + 1, ...(names ? { media: names } : {}) };
+  } catch (e) {
+    await deleteSlideAt(projectId, index).catch(() => {});
+    throw e;
+  }
+}
+
 /** A generated video background sets the slide's length (at least 3 s); anything else keeps `duration`. */
 const clipDuration = (b: Backdrop, duration: number) => (b.source === "generated" && b.kind === "video" && b.duration > 0 ? Math.max(3, b.duration) : duration);
 

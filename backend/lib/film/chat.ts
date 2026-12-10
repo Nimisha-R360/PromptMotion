@@ -1,17 +1,24 @@
 import "server-only";
 import { directFilm, directImages } from "@agents/film";
 import { getFilm, updateFilm } from "./data";
+import { linkLibrary, mentionedCharacters, withLibrary } from "./library";
 import type { Film, FilmSettings } from "./types";
 
 /**
  * One turn of the conversation with the AI director, or the art director for pictures (the app's text model, not
  * kie.ai credits): the person's message and the reply are added to the chat, and the plan, title, look, format and
  * length it wrote are saved. Nothing is made here: making anything is a separate step the person approves.
+ * "@Name" brings in a character from the person's Characters library (lib/film/library.ts).
  */
 export async function chatTurn(filmId: string, message: string, signal?: AbortSignal): Promise<Film | null> {
   const film = await getFilm(filmId);
   if (!film) return null;
-  const turn = film.kind === "image" ? await directImages(film, message, signal) : await directFilm(film, message, signal);
+  // characters from the Characters library: the director reads their names and looks with the message
+  const library = await mentionedCharacters(filmId, message);
+  const asked = withLibrary(message, library);
+  const turn = film.kind === "image" ? await directImages(film, asked, signal) : await directFilm(film, asked, signal);
+  // … and the plan's characters of the same name get the saved look and picture
+  if (turn.plan) turn.plan = await linkLibrary(filmId, turn.plan, library);
   const settings: Partial<FilmSettings> = {};
   if (turn.seconds) settings.targetSeconds = turn.seconds;
   if (turn.plan && film.kind === "film") {

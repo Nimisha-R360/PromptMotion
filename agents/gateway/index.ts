@@ -10,5 +10,5 @@
  */
 export { structured, StructuredOutputError, jsonSchemaOf, type Structured, type StructuredOptions } from "./structured";
 export { visionJson, visionProvider, VisionUnavailableError, type VisionOptions } from "./vision";
-export { gatewayGenerate, backoffMs, mediaQuotas, QuotaExceededError, type MediaService } from "./media";
+export { gatewayGenerate, admitMedia, backoffMs, mediaQuotas, QuotaExceededError, type MediaService } from "./media";
 export { cacheKey, storeResult, pruneCache } from "./cache";

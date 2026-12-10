@@ -1,10 +1,10 @@
 // Director harness: grounding (2.6), tool gating and routing (2.1, 2.8), truthful replies (2.10), slide-order parsing.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groundFeedback, isInfoQuestion, isOpeningPrompt, isVague, namedEffect, parseSlideOrder, replyMatchesState, toolsFor, type TurnState } from "@agents/director/harness";
+import { clarifyingQuestion, groundFeedback, isInfoQuestion, NEW_SLIDE_INTENT, isOpeningPrompt, isVague, namedEffect, parseSlideOrder, replyMatchesState, toolsFor, type TurnState } from "@agents/director/harness";
 import { project } from "./fixtures/project";
 
-const TOOLS = ["plan_outline", "approve_step", "design_slide", "edit_text", "apply_component", "place_media", "change_theme", "split_slide", "delete_slide", "move_slide", "answer_question", "ask_user"].map((name) => ({ name }));
+const TOOLS = ["plan_outline", "approve_step", "design_slide", "edit_text", "apply_component", "place_media", "add_slide", "change_theme", "split_slide", "delete_slide", "move_slide", "answer_question", "ask_user"].map((name) => ({ name }));
 const offered = (p: ReturnType<typeof project>, msg: string) => toolsFor(p, msg, TOOLS).map((t) => t.name);
 
 // ───────── grounding ─────────
@@ -117,4 +117,28 @@ test("'every slide' claims are only true for a theme change", () => {
   const p = project({ designed: 3 });
   assert.ok(!replyMatchesState("I made every slide calmer.", p, [call("design_slide", { slide: 1 })]));
   assert.ok(replyMatchesState("The whole video now uses the Ocean theme.", p, [call("change_theme", { theme: "ocean" })]));
+});
+
+// ───────── new slides and clarifying questions ─────────
+
+test("a request for a new slide is recognised; edits to an existing slide are not", () => {
+  for (const m of ["insert this image into a new slide", "put photo.png on a new slide after slide 2", "add a slide about pricing", "one more: another slide with the logo"])
+    assert.ok(NEW_SLIDE_INTENT.test(m), m);
+  for (const m of ["insert this image into slide 3", "add the logo to slide 2", "move slide 1 after slide 4", "make the slide calmer"]) assert.ok(!NEW_SLIDE_INTENT.test(m), m);
+});
+
+test("add_slide is offered only when the user asks for a new slide", () => {
+  const p = project({ designed: 3 });
+  assert.ok(offered(p, "add a new slide about pricing").includes("add_slide"));
+  assert.ok(!offered(p, "make slide 2 calmer").includes("add_slide"));
+  assert.ok(!offered(project({ stage: "outline_review" }), "add a new slide about pricing").includes("add_slide"));
+});
+
+test("a refused turn asks the user, in their words, instead of showing the model-facing reason", () => {
+  const q = clarifyingQuestion("DENIED: The user did not ask to change the slide order. Act on what they asked.");
+  assert.ok(!/DENIED|the user|Act on what/i.test(q), q);
+  assert.match(q, /doesn't look like you asked to change the slide order/);
+  assert.match(q, /\?$/);
+  // a reason that only names tools still becomes a question
+  assert.ok(clarifyingQuestion("DENIED: use add_slide.").endsWith("What would you like me to do?"));
 });
