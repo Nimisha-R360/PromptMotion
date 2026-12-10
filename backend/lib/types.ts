@@ -37,6 +37,12 @@ export interface SlideBrief {
   locked?: boolean;
   /** a few words for a stock video behind this slide (from the outline), e.g. "solar panels on a roof" */
   footage?: string;
+  /**
+   * An AI film's shot shown as this slide (studio ↔ films link, lib/film/project-link.ts): the slide plays the shot's
+   * chosen clip (or shows its chosen picture); the film keeps the shot's data. `item`: the film item now shown,
+   * `poster`: a still for thumbnails (`asset:<id>`), `voice`: the narration recording now used as its voiceover.
+   */
+  film?: { filmId: string; shotId: string; item?: string; poster?: string; voice?: string };
   /** the latest generated image / clip for this slide: its prompt (regenerating with feedback starts from it) */
   shot?: { kind: "image" | "video"; prompt: string; provider: string; model: string; ref: string; promptVersion?: string };
 }

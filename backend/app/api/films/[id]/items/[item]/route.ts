@@ -4,6 +4,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
 import { chooseItem, deleteItem, getFilm, getItem } from "@/lib/film/data";
+import { syncFilmSlides } from "@/lib/film/project-link";
+
+/** the shot's slide in the film's project shows the chosen version (done before answering, so a reload shows it) */
+const syncProject = (filmId: string) => syncFilmSlides(filmId).catch((e) => console.warn(`[film] ${filmId}: project slides not updated:`, (e as Error).message));
 import { serveFile } from "@/lib/film/serve";
 
 export const runtime = "nodejs";
@@ -30,6 +34,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const body = z.object({ chosen: z.literal(true) }).safeParse(await req.json().catch(() => null));
   if (!body.success) return apiError(400, "invalid_body", "Send { chosen: true }");
   if (!(await chooseItem(id, item))) return apiError(404, "not_found", "Only a finished version can be chosen");
+  await syncProject(id);
   return NextResponse.json(await getFilm(id));
 }
 
@@ -40,5 +45,6 @@ export async function DELETE(req: Request, { params }: Ctx) {
   const access = await denyFilm(req, id);
   if (access instanceof Response) return access;
   if (!(await deleteItem(id, item))) return apiError(404, "not_found", "Not found (or still being made)");
+  await syncProject(id);
   return NextResponse.json(await getFilm(id));
 }

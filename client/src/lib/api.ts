@@ -1,3 +1,4 @@
+import type { Mp4Job } from "@backend/lib/mp4/job";
 import type { BinItem, OutputMode, Project, ProjectSummary, SlideTextPatch } from "@backend/lib/types";
 import type { MediaModels } from "@backend/lib/media-models";
 import type { StartOptions } from "@backend/lib/start-options";
@@ -217,6 +218,14 @@ export const api = {
     body: { op: "move"; index: number; to: number } | { op: "duplicate" | "delete"; index: number } | { op: "restore"; index: number; token: string } | { op: "add"; after: number; prompt?: string },
   ) =>
     post(`/api/projects/${id}/timeline`, body).then(json<Project & { restoreToken?: string }>),
+  /** Export → MP4: the project's recording (null: none yet), start one (draft: every designed slide), stop it */
+  mp4Job: (id: string) => request(`/api/projects/${id}/export/mp4`, { cache: "no-store" }).then(json<{ job: Mp4Job | null }>),
+  startMp4: (id: string, draft: boolean) => post(`/api/projects/${id}/export/mp4`, { draft }).then(json<{ job: Mp4Job }>),
+  stopMp4: (id: string) => request(`/api/projects/${id}/export/mp4`, { method: "DELETE" }).then(json<{ stopped: boolean }>),
+  /** the project's AI film (its shots are slides here; null: no AI shots yet) */
+  projectFilm: (id: string) => request(`/api/projects/${id}/film`, { cache: "no-store" }).then(json<{ filmId: string | null }>),
+  /** add an AI shot (a picture / clip made with the AI film tools) as a new slide after `after`; nothing is generated yet */
+  addAiShot: (id: string, after: number, description: string) => post(`/api/projects/${id}/film`, { after, description }).then(json<Project>),
   /** which service makes images / video clips and whether it can run now (the chat's output selector) */
   generators: () => request("/api/generators", { cache: "no-store" }).then(json<GeneratorStatus>),
   /** what the Director agent remembers about a project */
@@ -392,6 +401,10 @@ export interface ProjectMemory {
 export const MEDIA_EXT = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".mp4", ".m4v", ".webm", ".mov"];
 export const isMediaFile = (f: File) => MEDIA_EXT.some((e) => f.name.toLowerCase().endsWith(e));
 /** URL of an uploaded media file (`asset:<id>`) for thumbnails */
+/** an MP4 recording of a project (backend/lib/mp4/export-job.ts) */
+export type { Mp4Job } from "@backend/lib/mp4/job";
+export const mp4DownloadUrl = (projectId: string) => `/api/projects/${projectId}/export/mp4?download=1`;
+
 export const mediaUrl = (projectId: string, ref: string) => `/api/projects/${projectId}/media/${encodeURIComponent(ref.replace(/^asset:/, ""))}`;
 
 export interface StreamHandlers {

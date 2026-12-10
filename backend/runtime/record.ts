@@ -13,6 +13,8 @@ export interface Recorder {
   height: number;
   /** each slide's voiceover and where it starts in the video, for the sound track */
   voices: { slide: number; src: string; at: number; duration: number }[];
+  /** full-frame clips with their own sound (AI film shots): where each starts and how long its slide shows it */
+  clips: { slide: number; src: string; at: number; duration: number }[];
   /**
    * Show the video `t` seconds in, then wait until background videos, pictures and fonts have caught up and the page
    * has drawn it. Call it with increasing times (the frame clock only moves forward). Resolves with what wasn't ready
@@ -99,6 +101,8 @@ export function createRecorder(player: Player): Recorder {
     width: player.portrait ? 1080 : 1920,
     height: player.portrait ? 1920 : 1080,
     voices: player.scenes.flatMap((sc, slide) => (sc.voice ? [{ slide, src: sc.voice.audio.src, at: sc.start + sc.voice.start, duration: sc.voice.duration }] : [])),
+    // until the next slide starts (its transition overlaps the end of this one), as the picture shows it
+    clips: player.scenes.flatMap((sc, slide) => (sc.clipSound ? [{ slide, src: sc.clipSound, at: sc.start, duration: (player.scenes[slide + 1]?.start ?? sc.end) - sc.start }] : [])),
     async frame(t: number) {
       const at = Math.min(player.total, Math.max(0, Number(t) || 0));
       // effects on their own clock move by the same time as the video

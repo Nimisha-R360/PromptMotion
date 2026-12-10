@@ -81,6 +81,8 @@ export interface BuiltScene {
   tracks: Track[];
   duration: number;
   voice?: SceneVoice;
+  /** a full-frame clip's own sound (an AI film shot's dialogue): plays from the slide's start; muted in the page, mixed into the MP4 */
+  clipSound?: string;
   makeTransition: (t: Omit<TransitionTargets, "inEl">, ctx: Ctx) => TransitionHandle;
   ctx: Ctx;
 }
@@ -199,10 +201,16 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
   if (shot) {
     el.classList.add("pm-shot");
     const fig = h("figure", "pm-shot-media");
-    video = h("video") as HTMLVideoElement;
-    Object.assign(video, { src: spec.image, muted: true, playsInline: true, preload: "auto", loop: false });
-    video.setAttribute("aria-label", spec.imageAlt || spec.title);
-    fig.appendChild(video);
+    // recording (MP4): drawn frame by frame, exactly on time, like a background video (runtime/record-film.ts)
+    if ((clipFilm = recordedFilm(spec.image!))) {
+      clipFilm.el.setAttribute("aria-label", spec.imageAlt || spec.title);
+      fig.appendChild(clipFilm.el);
+    } else {
+      video = h("video") as HTMLVideoElement;
+      Object.assign(video, { src: spec.image, muted: true, playsInline: true, preload: "auto", loop: false });
+      video.setAttribute("aria-label", spec.imageAlt || spec.title);
+      fig.appendChild(video);
+    }
     el.insertBefore(fig, content);
     // caption: the title and one line (subtitle, else body) — no lists over a cinematic shot
     const caption = h("div", "pm-shot-caption");
@@ -213,6 +221,8 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
       blocks.push(line);
     }
     content.append(caption);
+    // no words over it (an AI film shot): the shot as it is, without the shade behind a caption
+    if (!spec.title.trim() && !line) el.classList.add("pm-shot-bare");
   } else if (mode === "full" && host) {
     content.append(host);
   } else if (mode === "list" && host) {
@@ -553,6 +563,7 @@ export function buildScene(spec: SlideSpec, theme: Theme, index: number, parent:
     tracks,
     duration,
     voice,
+    ...(shot ? { clipSound: spec.image } : {}),
     ctx,
     makeTransition: (targets, c) => {
       const mk = impl("transition", A.transition);

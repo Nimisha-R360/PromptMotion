@@ -252,7 +252,8 @@ body.pm-record{cursor:none}
 
 /* Flow-style shot (Video output): full-frame clip, dark scrim, cinematic lower-third caption */
 .pm-shot-media{position:absolute;inset:0;margin:0;z-index:1;background:#000;overflow:hidden}
-.pm-shot-media video{width:100%;height:100%;object-fit:cover;display:block}
+.pm-shot-media video,.pm-shot-media .pm-film{width:100%;height:100%;object-fit:cover;display:block}
+.pm-shot-bare .pm-shot-media::after{display:none}
 .pm-shot-media::after{content:"";position:absolute;inset:0;background:linear-gradient(0deg,rgba(0,0,0,.74) 0%,rgba(0,0,0,.32) 34%,rgba(0,0,0,0) 58%)}
 .pm-scene.pm-shot .pm-decor{display:none}
 .pm-scene.pm-shot .pm-content{flex-direction:column;justify-content:flex-end;align-items:flex-start;text-align:left;padding:0 140px 150px}

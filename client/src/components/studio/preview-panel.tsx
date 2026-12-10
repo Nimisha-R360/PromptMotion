@@ -277,6 +277,7 @@ export function PreviewPanel({
             onUndo={studio.undo}
             onRedo={studio.redo}
             onAdd={studio.addSlide}
+            onAddShot={studio.addAiShot}
             generating={busy?.kind === "slide" ? (busy.index ?? null) : null}
           />
         ) : (

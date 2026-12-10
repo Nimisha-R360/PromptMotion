@@ -6,7 +6,7 @@ import path from "node:path";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import type { Recorder } from "@/runtime/record";
 import { checkFfmpeg, ffmpeg, type Ffmpeg } from "./ffmpeg";
-import { saveVoices, soundArgs, type Voice } from "./sound";
+import { saveClipSounds, saveVoices, soundArgs, type Voice } from "./sound";
 
 /**
  * MP4 export, the recorder. Hidden Chromes open the video in recording mode (the preview with ?record=1, see
@@ -50,6 +50,8 @@ export interface RecordResult {
   height: number;
   /** the voiceovers in the sound track: which slide, where it starts (s), how long (s); none: no sound track */
   voices: { slide: number; at: number; duration: number }[];
+  /** the clips whose own sound is in the sound track (AI film shots' dialogue), the same way */
+  clipSounds: { slide: number; at: number; duration: number }[];
   /** Chrome drew with the graphics chip (false: software, slower) */
   gpu: boolean;
   /** how many Chromes recorded parts */
@@ -103,6 +105,7 @@ export async function recordVideo(o: RecordOptions): Promise<RecordResult> {
   const encoders: Ffmpeg[] = [];
   const temp = [part];
   let voices: Promise<Voice[]> = Promise.resolve([]);
+  let clipSounds: Promise<Voice[]> = Promise.resolve([]);
   // Stops everything at once, for a Stop or the first failure: ffmpeg and Chrome are closed, so whatever each part was
   // waiting for fails, and the unfinished files are removed right away (on Ctrl+C the process may exit before the
   // cleanup at the end runs)
@@ -131,12 +134,14 @@ export async function recordVideo(o: RecordOptions): Promise<RecordResult> {
     const page0 = await openRecording(first, o.url, warnings);
     const info = await page0.evaluate(() => {
       const r = (window as RecordWindow).PromptMotion!.record!;
-      return { total: r.total, width: r.width, height: r.height, voices: r.voices };
+      return { total: r.total, width: r.width, height: r.height, voices: r.voices, clips: r.clips ?? [] };
     });
     const frames = Math.max(1, Math.round(info.total * fps));
     const seconds = frames / fps;
     // the voiceovers are saved and checked while the recording runs
     voices = saveVoices(info.voices, o.out, o.url, { warn: (l) => warnings.add(l), file: (f) => temp.push(f), run: (f) => encoders.push(f) });
+    // … and so are the clips' own sounds
+    clipSounds = saveClipSounds(info.clips, o.out, o.url, { warn: (l) => warnings.add(l), file: (f) => temp.push(f), run: (f) => encoders.push(f) });
     const parts = splitFrames(frames, Math.min(o.workers ?? defaultWorkers(), Math.floor(frames / MIN_PART_FRAMES)));
     const pages = [page0, ...(await Promise.all(parts.slice(1).map(async () => openRecording(await launch(), o.url, warnings))))];
     for (const p of pages) if (p.viewport()?.width !== info.width || p.viewport()?.height !== info.height) await p.setViewport({ width: info.width, height: info.height, deviceScaleFactor: 1 });
@@ -194,14 +199,15 @@ export async function recordVideo(o: RecordOptions): Promise<RecordResult> {
       await fs.writeFile(list, files.map((f) => `file '${path.resolve(f).replace(/'/g, "'\\''")}'`).join("\n"));
       video = ["-f", "concat", "-safe", "0", "-i", list];
     }
-    const sound = soundArgs(await voices, seconds);
+    const sound = soundArgs([...(await voices), ...(await clipSounds)], seconds);
     halt.signal.throwIfAborted();
     const join = ffmpeg([...video, ...sound.inputs, "-map", "0:v", "-c:v", "copy", ...sound.output, "-movflags", "+faststart", "-f", "mp4", part]);
     encoders.push(join);
     await join.finish();
     await fs.rename(part, o.out);
     const inTrack = (await voices).map(({ slide, at, duration }) => ({ slide, at, duration }));
-    return { file: o.out, frames, fps, seconds, width: info.width, height: info.height, voices: inTrack, gpu, workers: parts.length, warnings: warnings.list(), ms: Date.now() - started };
+    const clipTrack = (await clipSounds).map(({ slide, at, duration }) => ({ slide, at, duration }));
+    return { file: o.out, frames, fps, seconds, width: info.width, height: info.height, voices: inTrack, clipSounds: clipTrack, gpu, workers: parts.length, warnings: warnings.list(), ms: Date.now() - started };
   } catch (e) {
     if (!halt.signal.aborted) halt.abort(e);
     o.signal?.throwIfAborted();
@@ -211,6 +217,7 @@ export async function recordVideo(o: RecordOptions): Promise<RecordResult> {
     for (const e of encoders) e.kill();
     // (saving the voiceovers may still be going after a failure: its files are removed too)
     await voices;
+    await clipSounds;
     await Promise.all([...browsers.map(closeChrome), ...temp.filter((f) => f !== o.out).map((f) => fs.rm(f, { force: true }).catch(() => {}))]);
   }
 }

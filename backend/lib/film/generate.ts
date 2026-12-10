@@ -25,6 +25,7 @@ import {
   type FilmItemRow,
 } from "./data";
 import { clipPrompt, frameChains, framePrompt, imagePrompt, lookPrompt, previousInPlace } from "./plan";
+import { syncFilmSlidesQuietly } from "./project-link";
 import { imageRequest, videoRequest, voiceRequest } from "./requests";
 import {
   creditsLabel,
@@ -366,6 +367,8 @@ async function finishTask(filmId: string, row: FilmItemRow, taskId: string) {
         await updateItem(row.id, { status: "done", file, mime, credits: info.credits, error: null, ...(seconds ? { seconds } : {}) });
         // the newest version is used (the older ones stay, to switch back to)
         await chooseItem(filmId, row.id);
+        // … and the shot's slide in the film's project shows it
+        syncFilmSlidesQuietly(filmId);
       } catch (e) {
         await updateItem(row.id, { status: "failed", error: `Made (and charged), but the result couldn't be saved: ${message(e)}`.slice(0, 400), credits: info.credits });
       }
@@ -390,6 +393,8 @@ async function localVoice(film: Film, row: FilmItemRow) {
   await setParams(row.id, shot.narration, `local:${film.settings.voice}`, {});
   await updateItem(row.id, { status: "done", file, mime: "audio/mpeg", seconds: speech.duration, credits: 0, error: null });
   await chooseItem(film.id, row.id);
+  // the shot's slide in the film's project uses it as its voiceover
+  syncFilmSlidesQuietly(film.id);
 }
 
 const run = promisify(execFile);

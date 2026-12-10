@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Copy, Film, Lightbulb, Loader2, Mic, Minus, MoreHorizontal, Pause, Play, Plus, Redo2, SkipBack, Sparkles, StepBack, StepForward, Trash2, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
+import { ArrowLeftRight, Clapperboard, ChevronLeft, ChevronRight, Copy, Film, Lightbulb, Loader2, Mic, Minus, MoreHorizontal, Pause, Play, Plus, Redo2, SkipBack, Sparkles, StepBack, StepForward, Trash2, Undo2, X, ZoomIn, ZoomOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -70,6 +70,7 @@ export function Timeline({
   onUndo,
   onRedo,
   onAdd,
+  onAddShot,
   generating,
 }: {
   project: Project;
@@ -96,6 +97,8 @@ export function Timeline({
   onRedo: () => void;
   /** the +: add a slide after `after` and design it (from a description, or the story's next slide without one) */
   onAdd: (after: number, prompt?: string) => void;
+  /** the +: add an AI shot (a picture / clip made with the AI film tools) after `after`, from a description */
+  onAddShot?: (after: number, description: string) => void;
   /** the slide the AI is designing right now (its placeholder shows the progress) */
   generating: number | null;
 }) {
@@ -518,6 +521,8 @@ export function Timeline({
               const w = Math.max(14, (c.end - c.start + (trimming ? trim.dur - spec.duration : 0)) * pps - 4);
               const isSel = c.index === selected;
               const live = scene === c.scene && playing;
+              // an AI shot's slide has no title on screen: its shot's title names it
+              const name = s.brief.film ? s.brief.title : spec.title;
               const longer = c.plays - spec.duration > 0.5;
               return (
                 <li key={s.id} className="group/clip absolute top-0 h-full" style={{ left: c.start * pps, width: w }} onDragOver={(e) => onDragOverClip(e, c)}>
@@ -533,8 +538,8 @@ export function Timeline({
                     onClick={() => clickClip(c)}
                     onDoubleClick={() => view !== "slide" && onSelect(c.index)}
                     aria-pressed={isSel}
-                    aria-label={`Clip ${c.index + 1}: ${spec.title}, ${spec.duration} seconds (${s.status === "review" ? "in review" : s.status})`}
-                    title={`${c.index + 1}. ${spec.title} · ${spec.duration}s${longer ? ` (plays ${c.plays.toFixed(1)}s: its animations or voiceover need longer)` : ""}${view !== "slide" ? " · double-click to edit" : ""}`}
+                    aria-label={`Clip ${c.index + 1}: ${name}${s.brief.film ? " (AI shot)" : ""}, ${spec.duration} seconds (${s.status === "review" ? "in review" : s.status})`}
+                    title={`${c.index + 1}. ${name}${s.brief.film ? " (AI shot)" : ""} · ${spec.duration}s${longer ? ` (plays ${c.plays.toFixed(1)}s: its animations or voiceover need longer)` : ""}${view !== "slide" ? " · double-click to edit" : ""}`}
                     className={cn(
                       "relative flex size-full overflow-hidden rounded-xl bg-muted text-left transition-[box-shadow,opacity] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       isSel ? "ring-2 ring-foreground" : "hover:ring-1 hover:ring-foreground/40",
@@ -547,14 +552,14 @@ export function Timeline({
                     <span className="pointer-events-none flex h-full shrink-0">
                       {Array.from({ length: Math.max(1, Math.min(8, Math.ceil(w / 128))) }, (_, i) => (
                         <span key={i} className="relative block aspect-video h-full shrink-0 overflow-hidden">
-                          <SlideThumb spec={spec} theme={theme} projectId={project.id} />
+                          <SlideThumb spec={spec} theme={theme} projectId={project.id} poster={s.brief.film ? (s.brief.film.poster ?? null) : undefined} />
                         </span>
                       ))}
                     </span>
                     {/* number and title, readable over the stills */}
                     <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end gap-1 bg-linear-to-t from-black/75 via-black/35 to-transparent px-1.5 pt-4 pb-1 text-[10px] leading-none text-white">
                       <span className="font-mono tabular-nums opacity-80">{String(c.index + 1).padStart(2, "0")}</span>
-                      {w > 96 && <span className="min-w-0 flex-1 truncate font-medium">{spec.title}</span>}
+                      {w > 96 && <span className="min-w-0 flex-1 truncate font-medium">{name}</span>}
                     </span>
                     {/* length: shown on hover, on the selected clip and while trimming */}
                     <span
@@ -566,7 +571,11 @@ export function Timeline({
                       {trimming ? trim.dur : spec.duration}s
                     </span>
                     {s.status !== "approved" && <span className={cn("pointer-events-none absolute top-1.5 left-1.5 size-1.5 rounded-full", s.status === "review" ? "bg-amber-400" : "bg-muted-foreground/60")} aria-hidden />}
-                    {spec.backdrop && <Film className="pointer-events-none absolute top-1.5 right-3 size-3 text-white/90 drop-shadow" aria-hidden />}
+                    {s.brief.film ? (
+                      <Clapperboard className="pointer-events-none absolute top-1.5 right-3 size-3 text-white/90 drop-shadow" aria-hidden />
+                    ) : (
+                      spec.backdrop && <Film className="pointer-events-none absolute top-1.5 right-3 size-3 text-white/90 drop-shadow" aria-hidden />
+                    )}
                   </button>
                   {/* Arrange: remove the clip */}
                   {arrange && !locked && project.slides.length > 1 && (
@@ -623,15 +632,20 @@ export function Timeline({
                   <button
                     type="button"
                     onClick={() => onSelect(s.index)}
-                    title={making ? `Designing: ${s.brief.title}` : `${s.brief.title} (not designed yet)`}
-                    aria-label={`Slide ${s.index + 1}: ${s.brief.title}, ${making ? "being designed" : "not designed yet"}`}
+                    title={s.brief.film ? `${s.brief.title} (AI shot: no picture or clip yet)` : making ? `Designing: ${s.brief.title}` : `${s.brief.title} (not designed yet)`}
+                    aria-label={`Slide ${s.index + 1}: ${s.brief.title}, ${s.brief.film ? "AI shot without a picture or clip yet" : making ? "being designed" : "not designed yet"}`}
                     className={cn(
                       "flex size-full flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed px-2 text-center text-[10px] leading-tight text-muted-foreground transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
                       making ? "pm-shimmer border-primary/60 text-foreground" : "border-muted-foreground/40 hover:border-muted-foreground/70",
                       s.index === selected && "ring-2 ring-foreground",
                     )}
                   >
-                    {making ? (
+                    {s.brief.film ? (
+                      <>
+                        <Clapperboard className="size-3.5" />
+                        <span className="line-clamp-2">{String(s.index + 1).padStart(2, "0")} · AI shot, no picture yet</span>
+                      </>
+                    ) : making ? (
                       <>
                         <Loader2 className="size-3.5 animate-spin text-primary" />
                         <span className="line-clamp-2">{String(s.index + 1).padStart(2, "0")} · designing…</span>
@@ -648,6 +662,7 @@ export function Timeline({
               <li className="absolute top-1/2 -translate-y-1/2" style={{ left: total * pps + 8 + pending.length * 116 }}>
                 <AddSlide
                   onGenerate={(prompt) => onAdd(clips[clips.length - 1].index, prompt)}
+                  onAddShot={onAddShot && ((description) => onAddShot(project.slides.length - 1, description))}
                   onDuplicate={() => onEdit({ op: "duplicate", index: clips[clips.length - 1].index })}
                 />
               </li>
@@ -716,14 +731,18 @@ export function Timeline({
  * The timeline's +: a new slide after the last clip. Describe it and the AI designs it (the usual slide generation),
  * let the AI suggest the story's next slide, or duplicate the last clip.
  */
-function AddSlide({ onGenerate, onDuplicate }: { onGenerate: (prompt?: string) => void; onDuplicate: () => void }) {
+function AddSlide({ onGenerate, onAddShot, onDuplicate }: { onGenerate: (prompt?: string) => void; onAddShot?: (description: string) => void; onDuplicate: () => void }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
+  // what the + adds: a designed slide, or an AI shot (a picture / clip made with the AI film tools)
+  const [kind, setKind] = useState<"slide" | "shot">("slide");
   const go = (prompt?: string) => {
     setOpen(false);
     setText("");
-    onGenerate(prompt);
+    if (kind === "shot" && prompt && onAddShot) onAddShot(prompt);
+    else onGenerate(prompt);
   };
+  const shot = kind === "shot" && !!onAddShot;
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -744,8 +763,32 @@ function AddSlide({ onGenerate, onDuplicate }: { onGenerate: (prompt?: string) =
             if (text.trim()) go(text.trim());
           }}
         >
+          {onAddShot && (
+            <div role="radiogroup" aria-label="What to add" className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-0.5 text-xs">
+              {(
+                [
+                  ["slide", "Slide", Sparkles],
+                  ["shot", "AI shot", Clapperboard],
+                ] as const
+              ).map(([k, label, Icon]) => (
+                <button
+                  key={k}
+                  type="button"
+                  role="radio"
+                  aria-checked={kind === k}
+                  onClick={() => setKind(k)}
+                  className={cn(
+                    "flex items-center justify-center gap-1.5 rounded-md py-1 transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none",
+                    kind === k ? "bg-background font-medium shadow-sm" : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <Icon className="size-3.5" /> {label}
+                </button>
+              ))}
+            </div>
+          )}
           <label htmlFor="pm-add-slide" className="text-sm font-medium">
-            New slide
+            {shot ? "New AI shot" : "New slide"}
           </label>
           <Textarea
             id="pm-add-slide"
@@ -760,14 +803,23 @@ function AddSlide({ onGenerate, onDuplicate }: { onGenerate: (prompt?: string) =
                 if (text.trim()) go(text.trim());
               }
             }}
-            placeholder="Describe it, e.g. “Compare our three pricing plans”"
+            placeholder={shot ? "What we see, e.g. “@Zephyr walks along a coral reef at sunrise”" : "Describe it, e.g. “Compare our three pricing plans”"}
             className="max-h-40 min-h-16 resize-none text-sm"
           />
-          <Button type="submit" size="sm" disabled={!text.trim()}>
-            <Sparkles /> Generate slide
+          <Button type="submit" size="sm" disabled={shot ? text.trim().length < 3 : !text.trim()}>
+            {shot ? (
+              <>
+                <Clapperboard /> Add AI shot
+              </>
+            ) : (
+              <>
+                <Sparkles /> Generate slide
+              </>
+            )}
           </Button>
+          {shot && <p className="text-[11px] leading-snug text-muted-foreground">Nothing is made or charged yet: you make its picture and clip in the shot&apos;s panel. @Name brings in a saved character.</p>}
         </form>
-        <div className="flex flex-col gap-0.5 border-t pt-2">
+        <div className={cn("flex flex-col gap-0.5 border-t pt-2", shot && "hidden")}>
           <Button variant="ghost" size="sm" className="justify-start" onClick={() => go()} title="The AI writes the next slide of the story">
             <Lightbulb /> Suggest the next slide
           </Button>

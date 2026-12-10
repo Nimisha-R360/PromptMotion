@@ -24,6 +24,7 @@ import { CommandPalette, MOD, ShortcutsDialog } from "./command-palette";
 import { ExportMenu } from "./export-menu";
 import { PanelShell, ToolRail, type PanelId } from "./tool-rail";
 import { SlidePanel } from "./slide-panel";
+import { ShotPanel } from "./shot-panel";
 import { ThemePanel } from "./theme-panel";
 import { VoicePanel } from "./voice-panel";
 import { HomeRail, type HomeRailActions } from "@/components/shell/home-rail";
@@ -261,9 +262,12 @@ export function Studio({
       ),
     },
     slide: {
-      title: "Slide settings",
+      title: project?.slides[studio.previewIndex]?.brief.film ? "AI shot" : "Slide settings",
       subtitle: slideLabel,
-      body: (
+      // an AI shot's slide shows its picture / clip: its panel makes and picks them (the slide designer isn't used)
+      body: project?.slides[studio.previewIndex]?.brief.film ? (
+        <ShotPanel key={`${project.id}:${studio.previewIndex}`} studio={studio} index={studio.previewIndex} />
+      ) : (
         <SlidePanel
           studio={studio}
           registry={registry}

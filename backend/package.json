@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "build:runtime": "node scripts/build-runtime.mjs && node scripts/build-remocn.mjs && node scripts/build-magicui.mjs && node scripts/build-lottie.mjs",
     "remocn:manifest": "tsx scripts/remocn-manifest.ts",
+    "films:link": "tsx --env-file=.env --conditions=react-server --tsconfig tsconfig.json scripts/link-films.ts",
     "remocn:thumbs": "node scripts/build-runtime.mjs && node scripts/build-remocn.mjs && tsx scripts/remocn-thumbs.ts",
     "test:runtime": "node scripts/build-runtime.mjs && node scripts/build-magicui.mjs && node scripts/build-lottie.mjs && tsx scripts/test-runtime.ts",
     "test": "tsx --conditions=react-server --tsconfig tsconfig.json --test ../agents/tests/*.test.ts",

@@ -263,7 +263,8 @@ export function useStudio() {
           toast.success("Video complete — every slide approved");
           return;
         }
-        if (!next.spec) await generate(p, next.index);
+        // an AI shot isn't designed: its picture / clip is made in its AI shot panel
+        if (!next.spec && !next.brief.film) await generate(p, next.index);
         else setPreviewIndex(next.index);
       } catch (e) {
         toast.error((e as Error).message);
@@ -540,6 +541,32 @@ export function useStudio() {
     [project, liveHistory, runTimeline, generate],
   );
 
+  /** Timeline: add an AI shot (picture / clip) as a new slide after `after` — opens it; its panel makes the media */
+  const addAiShot = useCallback(
+    async (after: number, description: string) => {
+      if (!project) return;
+      try {
+        const p = await api.addAiShot(project.id, after, description);
+        setProject(p);
+        setPreviewIndex(Math.min(after + 1, p.slides.length - 1));
+        setScope("slide");
+      } catch (e) {
+        toast.error((e as Error).message);
+      }
+    },
+    [project],
+  );
+
+  /** reload the project (after an AI shot's picture / clip was made or chosen) */
+  const reloadProject = useCallback(async () => {
+    if (!project) return;
+    try {
+      setProject(await api.project(project.id));
+    } catch {
+      /* the next action reloads it */
+    }
+  }, [project]);
+
   const setTheme = useCallback(
     async (theme: string) => {
       if (!project) return;
@@ -697,6 +724,8 @@ export function useStudio() {
     setSlideDuration,
     editTimeline,
     addSlide,
+    addAiShot,
+    reloadProject,
     canUndo: !!liveHistory?.undo.length,
     canRedo: !!liveHistory?.redo.length,
     undo: () => travel("undo"),

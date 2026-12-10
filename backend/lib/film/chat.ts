@@ -2,6 +2,7 @@ import "server-only";
 import { directFilm, directImages } from "@agents/film";
 import { getFilm, updateFilm } from "./data";
 import { linkLibrary, mentionedCharacters, withLibrary } from "./library";
+import { syncFilmSlidesQuietly } from "./project-link";
 import type { Film, FilmSettings } from "./types";
 
 /**
@@ -28,7 +29,7 @@ export async function chatTurn(filmId: string, message: string, signal?: AbortSi
     if (dialogue || !narration) settings.clipSound = true;
   }
   const now = new Date().toISOString();
-  return updateFilm(filmId, {
+  const saved = await updateFilm(filmId, {
     // the first message is the film's brief (shown in the list)
     brief: film.brief.trim() ? undefined : message.slice(0, 8000),
     plan: turn.plan ?? undefined,
@@ -41,4 +42,7 @@ export async function chatTurn(filmId: string, message: string, signal?: AbortSi
       { role: "assistant", text: turn.reply, at: now, ...(turn.redo.length ? { redo: turn.redo } : {}) },
     ],
   });
+  // the film's shots are slides in its project (lib/film/project-link.ts): shots added or removed show there too
+  if (turn.plan) syncFilmSlidesQuietly(filmId);
+  return saved;
 }

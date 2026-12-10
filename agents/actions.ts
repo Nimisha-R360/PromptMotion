@@ -123,6 +123,8 @@ export async function designSlide(projectId: string, index: number, feedback: st
   let project = await need(projectId);
   if (!project.slides[index]) throw new ActionError(`Slide ${index + 1} does not exist (the video has ${project.slides.length} slides).`);
   if (project.stage !== "designing" && project.stage !== "complete") throw new ActionError("Approve the outline first.");
+  // an AI film shot (lib/film/project-link.ts): it shows the shot's picture or clip, made in its AI shot panel
+  if (project.slides[index].brief.film) throw new ActionError(`Slide ${index + 1} is an AI film shot: make or change its picture and clip in the AI shot panel.`);
   await assertSafe(feedback, "request");
   if (feedback) {
     const theme = themeFromFeedback(feedback);

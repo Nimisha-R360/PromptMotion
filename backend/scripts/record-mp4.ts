@@ -75,7 +75,8 @@ async function main() {
     console.log(`Done: ${r.file}`);
     console.log(`  ${time(r.seconds)} long, ${r.width}×${r.height}, ${r.fps} fps, ${(size / 1024 / 1024).toFixed(1)} MB`);
     console.log(`  recorded in ${time(r.ms / 1000)} (${((r.frames / r.ms) * 1000).toFixed(1)} pictures a second, ${r.workers > 1 ? `${r.workers} Chromes in parallel, ` : ""}${r.gpu ? "graphics chip" : "software drawing"})`);
-    console.log(r.voices.length ? `  sound: ${r.voices.length} voiceover${r.voices.length > 1 ? "s" : ""}, starting at ${r.voices.map((v) => time(v.at)).join(", ")}` : "  no voiceover, so no sound track");
+    console.log(r.voices.length ? `  sound: ${r.voices.length} voiceover${r.voices.length > 1 ? "s" : ""}, starting at ${r.voices.map((v) => time(v.at)).join(", ")}` : "  no voiceover");
+    if (r.clipSounds.length) console.log(`  sound: ${r.clipSounds.length} clip${r.clipSounds.length > 1 ? "s" : ""} with their own sound, starting at ${r.clipSounds.map((v) => time(v.at)).join(", ")}`);
     for (const w of r.warnings) console.log(`  ⚠ ${w}`);
     return 0;
   } catch (e) {

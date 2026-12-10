@@ -23,7 +23,9 @@ const SCALE = 1 / 3;
  * A small still of a slide for the filmstrip: its own words (title, text, bullets, cards, numbers, picture) laid out
  * the way its layout places them, in the video's theme. Cheap to draw (no player per slide).
  */
-export function SlideThumb({ spec, theme, projectId }: { spec: SlideSpec; theme?: Theme; projectId: string }) {
+/** `poster`: an AI shot's still (`asset:<id>`), shown whole in place of the design (null: an AI shot without one) */
+export function SlideThumb({ spec, theme, projectId, poster }: { spec: SlideSpec; theme?: Theme; projectId: string; poster?: string | null }) {
+  if (poster !== undefined) return <ShotThumb spec={spec} projectId={projectId} poster={poster} />;
   const t = theme ?? FALLBACK;
   const layout = spec.layout as string;
   const sub = spec.subtitle || spec.body;
@@ -167,6 +169,23 @@ export function SlideThumb({ spec, theme, projectId }: { spec: SlideSpec; theme?
       <span className="absolute top-0 left-0 flex flex-col justify-center px-7 py-5" style={{ width: STAGE_W, height: STAGE_H, transform: `scale(${SCALE})`, transformOrigin: "top left" }}>
         {body}
       </span>
+    </span>
+  );
+}
+
+/** an AI shot: its still, else the clip's first frame */
+function ShotThumb({ spec, projectId, poster }: { spec: SlideSpec; projectId: string; poster: string | null }) {
+  const clip = spec.fullFrame && spec.image?.startsWith("asset:") ? mediaUrl(projectId, spec.image) : null;
+  const still = poster?.startsWith("asset:") ? mediaUrl(projectId, poster) : spec.backdrop?.src?.startsWith("asset:") ? mediaUrl(projectId, spec.backdrop.src) : null;
+  const className = "absolute inset-0 size-full object-cover";
+  return (
+    <span className="absolute inset-0 block bg-black">
+      {still ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={still} alt="" loading="lazy" decoding="async" className={className} />
+      ) : clip ? (
+        <video src={`${clip}#t=0.1`} muted playsInline preload="metadata" className={className} />
+      ) : null}
     </span>
   );
 }

@@ -28,7 +28,9 @@ export async function buildVideoSpec(
   if (!pick.length) return null;
   // voiceover plays in the video player (the web page doesn't speak yet); off → the slides play silently
   const voice = project.voiceover.on && format === "video";
-  const slides = await Promise.all(pick.map((s) => resolveAssets(voice ? s.spec! : { ...s.spec!, voice: undefined }, project.id, { linkVideo: opts.linkVideo })));
+  // an AI film shot's narration is part of the shot (lib/film/project-link.ts): it plays even with the voiceover off
+  const speaks = (s: (typeof pick)[number]) => voice || (!!s.brief.film && format === "video");
+  const slides = await Promise.all(pick.map((s) => resolveAssets(speaks(s) ? s.spec! : { ...s.spec!, voice: undefined }, project.id, { linkVideo: opts.linkVideo })));
   const focus = scope === "slide" || format === "web" ? pick.findIndex((s) => s.index === index) : undefined;
   return {
     format,
