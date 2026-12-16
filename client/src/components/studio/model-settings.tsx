@@ -157,7 +157,7 @@ export function ModelSettingsDialog({ open, onOpenChange, onSaved }: { open: boo
                   onChange={(e) => {
                     setModel(e.target.value);
                     setCheck(null);
-                  }} placeholder={provider === "anthropic" ? "claude-opus-5-5" : provider === "groq" ? "openai/gpt-oss-120b" : "gpt-5"} />
+                  }} placeholder={provider === "anthropic" ? "claude-opus-5-5" : provider === "groq" ? "openai/gpt-oss-120b" : "gpt-5.5"} />
               </label>
               {check && (
                 <p

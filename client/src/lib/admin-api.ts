@@ -1,4 +1,4 @@
-import type { AdminOverview, AdminUsers, AiModel, ModelKind, ProviderKey, PublicModel, TokenLimit } from "@backend/lib/admin/types";
+import type { AdminAccount, AdminOverview, AdminUsers, AiModel, CreditLimits, CreditStatus, ModelKind, ProviderKey, PublicModel, TokenLimit } from "@backend/lib/admin/types";
 import type { LlmEffort, LlmProvider, LlmSettings } from "@/lib/api";
 
 /**
@@ -44,8 +44,15 @@ export type ModelPatch = Partial<Pick<AiModel, "name" | "enabled" | "inputPrice"
 export type LimitInput = { scope: TokenLimit["scope"]; target: string | null; period: TokenLimit["period"]; maxTokens: number };
 
 export const adminApi = {
-  session: () => call<{ ok: true; email: string }>("/api/admin/session"),
-  login: (email: string, password: string) => call<{ token: string; email: string; expiresAt: string }>("/api/admin/login", send("POST", { email, password })),
+  session: () => call<{ ok: true; email: string; mustChangePassword: boolean; canChangePassword: boolean }>("/api/admin/session"),
+  login: (email: string, password: string) => call<{ token: string; email: string; expiresAt: string; mustChangePassword: boolean }>("/api/admin/login", send("POST", { email, password })),
+  /** your own password (your other sessions are signed out) */
+  changePassword: (current: string, next: string) => call<void>("/api/admin/password", send("POST", { current, next })),
+  admins: () => call<{ data: AdminAccount[] }>("/api/admin/admins").then((r) => r.data),
+  /** a new admin with a temporary password: they choose their own when they first sign in */
+  addAdmin: (email: string, password: string) => call<{ data: AdminAccount[] }>("/api/admin/admins", send("POST", { email, password })).then((r) => r.data),
+  removeAdmin: (id: string) => call<{ data: AdminAccount[] }>(`/api/admin/admins/${encodeURIComponent(id)}`, send("DELETE")).then((r) => r.data),
+  saveCreditLimits: (limits: CreditLimits) => call<CreditStatus>("/api/admin/credits", send("PUT", limits)),
   logout: () => call<void>("/api/admin/logout", send("POST")),
   overview: (days: number) => call<AdminOverview>(`/api/admin/overview?days=${days}`),
   users: (days: number) => call<AdminUsers>(`/api/admin/users?days=${days}`),

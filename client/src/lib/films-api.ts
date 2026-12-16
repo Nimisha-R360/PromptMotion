@@ -1,4 +1,4 @@
-import { styleOf, type Film, type FilmAspect, type FilmItemKind, type FilmKind, type FilmPlan, type FilmSettings, type FilmStage, type FilmStyle, type FilmSummary } from "@backend/lib/film/types";
+import { styleOf, type Film, type FilmAspect, type FilmItemKind, type FilmKind, type FilmPlan, type FilmSettings, type FilmStage, type FilmStyle, type FilmSummary, type FilmVideoFix } from "@backend/lib/film/types";
 import { json, request } from "@/lib/api";
 
 /** AI films and kie.ai (see backend/app/api/films and backend/app/api/kie) */
@@ -10,12 +10,17 @@ export interface KieStatus {
   credits: number | null;
   error: string | null;
   spent: { total: number; last7days: number; pending: number; byStep: { step: string; credits: number; tasks: number }[] };
+  /** the admin's warning level (null: no warning), and whether the balance is below it */
+  lowBalance: number | null;
+  low: boolean;
 }
 
 export interface StepEstimate {
   estimate: number;
   balance: number | null;
   jobs: { kind: FilmItemKind; target: string; credits: number; blocked?: string }[];
+  /** a credit limit (set in the admin console) that would stop this, in words; null: none */
+  limit: string | null;
 }
 
 export interface StepStarted {
@@ -40,9 +45,10 @@ const send = (url: string, method: string, body?: unknown) =>
 
 export const filmsApi = {
   kie: () => request("/api/kie", { cache: "no-store" }).then(json<KieStatus>),
-  saveKieKey: (apiKey: string) => send("/api/kie", "PATCH", { apiKey }).then(json<KieStatus>),
 
   list: () => request("/api/films", { cache: "no-store" }).then(json<FilmSummary[]>),
+  /** "Improve": a short idea → a fuller request the person can edit (text AI, 1 or 2 cents; nothing is made) */
+  improve: (v: { text: string; kind: FilmKind } & AiChoices) => send("/api/films/enhance", "POST", v).then(json<{ text: string }>),
   create: (v: { kind?: FilmKind; title: string; brief: string; style: FilmStyle; aspect?: FilmAspect; targetSeconds: number }) => send("/api/films", "POST", v).then(json<Film>),
   get: (id: string) => request(`/api/films/${id}`, { cache: "no-store" }).then(json<Film>),
   update: (id: string, patch: Partial<{ title: string; brief: string; style: FilmStyle; aspect: FilmAspect; settings: Partial<FilmSettings>; plan: FilmPlan | null; stage: FilmStage }>) =>
@@ -50,11 +56,16 @@ export const filmsApi = {
   remove: (id: string) => send(`/api/films/${id}`, "DELETE").then(json<void>),
 
   /** a message to the AI director: it writes or changes the plan (the app's text model, not kie.ai) */
-  chat: (id: string, message: string, signal?: AbortSignal) =>
-    request(`/api/films/${id}/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message }), signal }).then(json<Film>),
+  /** `fix`: "Fix it" on a shot's video (only the video is made again when its picture is right) */
+  chat: (id: string, message: string, signal?: AbortSignal, fix?: FilmVideoFix) =>
+    request(`/api/films/${id}/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, fix }), signal }).then(json<Film>),
   estimate: (id: string, kind: FilmItemKind, targets: string[]) => send(`/api/films/${id}/generate`, "POST", { kind, targets, dryRun: true }).then(json<StepEstimate>),
   generate: (id: string, kind: FilmItemKind, targets: string[]) => send(`/api/films/${id}/generate`, "POST", { kind, targets }).then(json<StepStarted>),
   choose: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { chosen: true }).then(json<Film>),
+  /** the checker's warning on this version is wrong: stop showing it */
+  ignoreCheck: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { ignoreCheck: true }).then(json<Film>),
+  /** have this storyboard picture / video checked now (the app's vision model, no kie.ai credits) */
+  check: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { check: true }).then(json<Film>),
   removeItem: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "DELETE").then(json<Film>),
   upload: (id: string, target: string, file: File) => {
     const form = new FormData();

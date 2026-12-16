@@ -47,6 +47,7 @@ import { KindSwitch, filmKindOf, type MakeKind } from "@/components/shell/make-k
 import type { AiChoices } from "@/lib/films-api";
 import type { FilmKind } from "@backend/lib/film/types";
 import { AiOptions, NO_PICKS, aiChoices, aiCost, type AiPicks } from "@/components/films/ai-options";
+import { ImprovePrompt } from "@/components/films/improve-prompt";
 import { AiWork } from "./ai-work";
 
 export type HomeDestination = "library" | "studio";
@@ -512,6 +513,18 @@ function QuickStart({
               </button>
             );
           })}
+          {!slides && (
+            <ImprovePrompt
+              kind={filmKindOf(kind)}
+              text={prompt}
+              choices={aiChoices(filmKindOf(kind), picks)}
+              onText={(t) => {
+                setPrompt(t);
+                inputRef.current?.focus();
+              }}
+              disabled={busy}
+            />
+          )}
           <button
             type="button"
             onClick={surprise}

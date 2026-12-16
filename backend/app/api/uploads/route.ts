@@ -5,6 +5,7 @@ import { apiError } from "@/lib/api";
 import { addMessage, createProject, getProject, replaceSlides } from "@/lib/data/projects";
 import { parseUpload, SUPPORTED } from "@/lib/parsers";
 import { MediaRejectedError, mediaMime, safeMedia, saveAsset } from "@/lib/assets";
+import { checkDocument, FileRejected } from "@/lib/file-check";
 import type { SlideBrief } from "@/lib/types";
 import { blockedReason, slideWords } from "@agents/moderation";
 
@@ -63,9 +64,20 @@ export async function POST(req: Request) {
   const bad = files.find((f) => !SUPPORTED.includes(path.extname(f.name).toLowerCase()));
   if (bad) return apiError(400, "unsupported", `Unsupported file: ${bad.name}. Supported: ${SUPPORTED.join(" ")}`);
 
+  const read = await Promise.all(files.map(async (f) => ({ name: f.name, data: Buffer.from(await f.arrayBuffer()) })));
+  // what each document really is, and that a .pptx doesn't unpack to far more than its size (pictures are checked when kept)
+  for (const f of read) {
+    if (mediaMime(f.name)) continue;
+    try {
+      await checkDocument(f.name, f.data);
+    } catch (e) {
+      if (e instanceof FileRejected) return apiError(400, "unsupported", `${f.name} can't be used: ${e.message}.`);
+      throw e;
+    }
+  }
   let deck;
   try {
-    deck = await parseUpload(await Promise.all(files.map(async (f) => ({ name: f.name, data: Buffer.from(await f.arrayBuffer()) }))));
+    deck = await parseUpload(read);
   } catch (e) {
     console.error("[upload]", e);
     return apiError(422, "parse_failed", `Could not read the file: ${(e as Error).message}`);

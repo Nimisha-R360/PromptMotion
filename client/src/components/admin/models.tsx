@@ -334,7 +334,7 @@ function ModelDialog({
                   )}
                 </Field>
                 <Field label="Model id" hint={kind === "llm" ? "Exactly as the provider's API names it." : "As Kie.ai's API names it."}>
-                  <Input value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={kind === "llm" ? "e.g. gpt-5" : "Kie.ai model id, e.g. veo-3.2"} className="font-mono" />
+                  <Input value={modelId} onChange={(e) => setModelId(e.target.value)} placeholder={kind === "llm" ? "e.g. gpt-5.5" : "Kie.ai model id, e.g. veo-3.2"} className="font-mono" />
                 </Field>
               </div>
             </>

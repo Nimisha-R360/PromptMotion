@@ -3,8 +3,9 @@ import { one, query } from "@/lib/db";
 import { activeCloud, getLlmSettings } from "@agents/llm-providers";
 import { kieCredits } from "@agents/generators/kie";
 import { allModels } from "./catalog";
+import { creditStatus } from "./credits";
 import { listLimits } from "./limits";
-import type { AdminOverview, MediaOverview, MediaTotals, UsageTotals } from "./types";
+import { MEDIA_FEATURES, type AdminOverview, type MediaFeature, type MediaOverview, type MediaTotals, type MediaUsageKind, type UsageTotals } from "./types";
 
 const TOTALS = `count(*)::int AS calls,
   coalesce(sum(input_tokens), 0)::float8 AS input,
@@ -28,30 +29,55 @@ const MEDIA_TOTALS = `count(*)::int AS generations,
   coalesce(sum(credits), 0)::float8 AS credits`;
 const mediaTotals = (r: MediaTotals | null): MediaTotals => ({ generations: r?.generations ?? 0, succeeded: r?.succeeded ?? 0, failed: r?.failed ?? 0, credits: r?.credits ?? 0 });
 
-/** Image / video generations on Kie.ai and the live credit balance. */
+/** Generations on Kie.ai (slides, characters, AI pictures and videos) and the live credit balance. */
 async function mediaOverview(days: number, nameOf: (kind: string, model: string) => string | null): Promise<MediaOverview> {
   const since = `date_trunc('day', now()) - make_interval(days => $1 - 1)`;
-  const [balance, today, month, range, byModel, recent] = await Promise.all([
+  const [balance, rate, today, month, range, byFeature, byModel, problems, recent] = await Promise.all([
     kieCredits(),
+    // the last 7 days' spending, and how many days the record goes back (a newer record is averaged over fewer days)
+    one<{ spent: number; age: number | null }>(
+      `SELECT coalesce(sum(credits) FILTER (WHERE created_at >= now() - interval '7 days'), 0)::float8 AS spent,
+              (extract(epoch FROM now() - min(created_at)) / 86400)::float8 AS age
+         FROM media_usage`,
+    ),
     one<MediaTotals>(`SELECT ${MEDIA_TOTALS} FROM media_usage WHERE created_at >= date_trunc('day', now())`),
     one<MediaTotals>(`SELECT ${MEDIA_TOTALS} FROM media_usage WHERE created_at >= date_trunc('month', now())`),
     one<MediaTotals>(`SELECT ${MEDIA_TOTALS} FROM media_usage WHERE created_at >= ${since}`, [days]),
-    query<{ kind: "image" | "video"; model: string } & MediaTotals>(
+    query<{ feature: MediaFeature } & MediaTotals>(`SELECT feature, ${MEDIA_TOTALS} FROM media_usage WHERE created_at >= ${since} GROUP BY feature`, [days]),
+    query<{ kind: MediaUsageKind; model: string } & MediaTotals>(
       `SELECT kind, model, ${MEDIA_TOTALS} FROM media_usage WHERE created_at >= ${since} GROUP BY kind, model ORDER BY count(*) DESC`,
       [days],
     ),
+    // refused: failed before a task existed (kie.ai didn't start it); failed: started, didn't finish
+    query<{ kind: MediaUsageKind; model: string; requests: number; refused: number; failed: number; last_error: string | null; last_at: string }>(
+      `SELECT kind, model, count(*)::int AS requests,
+              count(*) FILTER (WHERE status = 'failed' AND task_id IS NULL)::int AS refused,
+              count(*) FILTER (WHERE status = 'failed' AND task_id IS NOT NULL)::int AS failed,
+              (array_agg(error ORDER BY created_at DESC, id DESC) FILTER (WHERE status = 'failed'))[1] AS last_error,
+              max(created_at) FILTER (WHERE status = 'failed') AS last_at
+         FROM media_usage WHERE created_at >= ${since}
+        GROUP BY kind, model HAVING count(*) FILTER (WHERE status = 'failed') > 0
+        ORDER BY count(*) FILTER (WHERE status = 'failed') DESC, max(created_at) FILTER (WHERE status = 'failed') DESC`,
+      [days],
+    ),
     query<MediaOverview["recent"][number] & { elapsed_ms: number }>(
-      `SELECT id::text AS id, created_at AS at, kind, model, status, credits::float8 AS credits, seconds, elapsed_ms, error FROM media_usage ORDER BY id DESC LIMIT 25`,
+      `SELECT id::text AS id, created_at AS at, kind, model, status, (status = 'failed' AND task_id IS NULL) AS refused, credits::float8 AS credits, seconds, elapsed_ms, error
+         FROM media_usage ORDER BY created_at DESC, id DESC LIMIT 25`,
     ),
   ]);
+  const basisDays = Math.min(7, Math.max(1, Math.ceil(rate?.age ?? 1)));
+  const perDay = (rate?.spent ?? 0) / basisDays;
   return {
     credits: balance.credits,
     ...(balance.error ? { creditsError: balance.error } : {}),
+    runway: { perDay: Math.round(perDay * 100) / 100, basisDays, days: balance.credits != null && perDay > 0 ? balance.credits / perDay : null },
     today: mediaTotals(today),
     month: mediaTotals(month),
     range: mediaTotals(range),
+    byFeature: MEDIA_FEATURES.map((feature) => ({ feature, ...mediaTotals(byFeature.find((f) => f.feature === feature) ?? null) })),
     byModel: byModel.map((m) => ({ ...mediaTotals(m), kind: m.kind, model: m.model, name: nameOf(m.kind, m.model) })),
-    recent: recent.map((r) => ({ id: r.id, at: r.at, kind: r.kind, model: r.model, status: r.status, credits: r.credits, seconds: r.seconds, elapsedMs: r.elapsed_ms, error: r.error })),
+    problems: problems.map((p) => ({ kind: p.kind, model: p.model, name: nameOf(p.kind, p.model), requests: p.requests, refused: p.refused, failed: p.failed, lastError: p.last_error, lastAt: p.last_at })),
+    recent: recent.map((r) => ({ id: r.id, at: r.at, kind: r.kind, model: r.model, status: r.status, refused: r.refused, credits: r.credits, seconds: r.seconds, elapsedMs: r.elapsed_ms, error: r.error })),
   };
 }
 
@@ -107,5 +133,6 @@ export async function adminOverview(days: number): Promise<AdminOverview> {
     limits,
     agent: { provider: settings.provider, model: cloud?.model ?? "local", effort: settings.effort },
     media,
+    credits: await creditStatus(media.credits),
   };
 }

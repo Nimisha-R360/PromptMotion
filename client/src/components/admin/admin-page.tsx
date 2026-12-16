@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Boxes, Gauge, KeyRound, LayoutDashboard, Loader2, Lock, LogOut, Mail, RefreshCw, ShieldAlert, Users, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Boxes, Gauge, KeyRound, LayoutDashboard, Loader2, Lock, LogOut, Mail, RefreshCw, ShieldAlert, UserCog, Users, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -11,18 +11,21 @@ import { LimitsTab } from "./limits";
 import { ModelsTab } from "./models";
 import { KeysTab } from "./keys";
 import { UsersTab } from "./users";
+import { AdminsTab, ChangePasswordForm, PASSWORD_RULE } from "./admins";
+import { CreditLimitsPanel, creditLimitsReached } from "./credits";
 import { timeAgo } from "./parts";
 
-type Tab = "overview" | "users" | "limits" | "models" | "keys";
+type Tab = "overview" | "users" | "limits" | "models" | "keys" | "admins";
 const TABS: { id: Tab; label: string; icon: LucideIcon; title: string; description: string }[] = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard, title: "Overview", description: "Model usage, tokens and spend across the whole site." },
+  { id: "overview", label: "Overview", icon: LayoutDashboard, title: "Overview", description: "What AI text, pictures and videos cost across the whole site." },
   { id: "users", label: "Users", icon: Users, title: "Users", description: "Token usage per user: today, this month and over time, and what it went to." },
-  { id: "limits", label: "Token limits", icon: Gauge, title: "Token limits", description: "Cap the tokens used per day or per month, for everything or per provider or model." },
+  { id: "limits", label: "Limits", icon: Gauge, title: "Limits", description: "Cap the kie.ai credits and the AI text tokens used per day or per month." },
   { id: "models", label: "Models", icon: Boxes, title: "Models", description: "The language, image and video models the site offers, and their prices." },
   { id: "keys", label: "API keys", icon: KeyRound, title: "API keys", description: "Provider keys and the model the agents run on." },
+  { id: "admins", label: "Admins", icon: UserCog, title: "Admins", description: "Who can sign in to this console, and your own password." },
 ];
 
-type Gate = { state: "checking" } | { state: "ok"; email: string } | { state: "login"; error?: string };
+type Gate = { state: "checking" } | { state: "ok"; email: string; canChangePassword: boolean } | { state: "change"; email: string } | { state: "login"; error?: string };
 
 /**
  * The admin console (/admin): monitor model usage and spend, set token limits, manage the model catalog and the API
@@ -35,7 +38,7 @@ export function AdminPage({ onExit }: { onExit: () => void }) {
     () =>
       adminApi
         .session()
-        .then((s) => setGate({ state: "ok", email: s.email }))
+        .then((s) => setGate(s.mustChangePassword ? { state: "change", email: s.email } : { state: "ok", email: s.email, canChangePassword: s.canChangePassword }))
         .catch((e: AdminError) => {
           if (e.status === 401) {
             const expired = !!adminToken.get();
@@ -59,6 +62,7 @@ export function AdminPage({ onExit }: { onExit: () => void }) {
     return (
       <Console
         email={gate.email}
+        canChangePassword={gate.canChangePassword}
         onExit={onExit}
         onSignOut={() => void signOut()}
         onExpired={() => {
@@ -73,13 +77,23 @@ export function AdminPage({ onExit }: { onExit: () => void }) {
         <span className="flex size-10 items-center justify-center rounded-xl bg-primary/10 text-primary">
           <Lock className="size-5" />
         </span>
-        <h1 className="mt-4 text-lg font-semibold">Sign in to the admin console</h1>
-        {gate.state === "checking" ? (
+        <h1 className="mt-4 text-lg font-semibold">{gate.state === "change" ? "Choose your own password" : "Sign in to the admin console"}</h1>
+        {gate.state === "change" ? (
+          <div className="mt-2 flex flex-col gap-3">
+            <p className="text-sm text-muted-foreground">
+              You signed in as {gate.email} with a starting or temporary password. Choose your own before using the console. {PASSWORD_RULE}
+            </p>
+            <ChangePasswordForm submitLabel="Save and continue" onDone={() => void verify()} />
+            <Button variant="ghost" size="sm" className="-ml-2 self-start" onClick={() => void signOut()}>
+              <LogOut /> Sign out
+            </Button>
+          </div>
+        ) : gate.state === "checking" ? (
           <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
             <Loader2 className="size-4 animate-spin" /> Checking access…
           </p>
         ) : (
-          <SignInForm error={gate.error} onSignedIn={(email) => setGate({ state: "ok", email })} />
+          <SignInForm error={gate.error} onSignedIn={() => void verify()} />
         )}
         <Button variant="ghost" size="sm" className="mt-4 -ml-2" onClick={onExit}>
           <ArrowLeft /> Back to the app
@@ -89,7 +103,7 @@ export function AdminPage({ onExit }: { onExit: () => void }) {
   );
 }
 
-function SignInForm({ error: initialError, onSignedIn }: { error?: string; onSignedIn: (email: string) => void }) {
+function SignInForm({ error: initialError, onSignedIn }: { error?: string; onSignedIn: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -106,7 +120,7 @@ function SignInForm({ error: initialError, onSignedIn }: { error?: string; onSig
         try {
           const s = await adminApi.login(email.trim(), password);
           adminToken.set(s.token);
-          onSignedIn(s.email);
+          onSignedIn();
         } catch (err) {
           setError((err as Error).message);
           setPassword("");
@@ -145,7 +159,7 @@ function SignInForm({ error: initialError, onSignedIn }: { error?: string; onSig
   );
 }
 
-function Console({ email, onExit, onSignOut, onExpired }: { email: string; onExit: () => void; onSignOut: () => void; onExpired: () => void }) {
+function Console({ email, canChangePassword, onExit, onSignOut, onExpired }: { email: string; canChangePassword: boolean; onExit: () => void; onSignOut: () => void; onExpired: () => void }) {
   const [tabParam, setTabParam] = useSearchParam("tab");
   const tab: Tab = TABS.some((t) => t.id === tabParam) ? (tabParam as Tab) : "overview";
   const setTab = (t: Tab) => setTabParam(t === "overview" ? null : t, { push: true });
@@ -169,7 +183,7 @@ function Console({ email, onExit, onSignOut, onExpired }: { email: string; onExi
           setError(null);
           setLoadedAt(Date.now());
         })
-        .catch((e: AdminError) => (e.status === 401 ? onExpired() : setError(e.message)))
+        .catch((e: AdminError) => (e.status === 401 || e.code === "password_change_required" ? onExpired() : setError(e.message)))
         .finally(() => setRefreshing(false)),
     [onExpired],
   );
@@ -190,7 +204,7 @@ function Console({ email, onExit, onSignOut, onExpired }: { email: string; onExi
   }, [tab, load]);
 
   const info = TABS.find((t) => t.id === tab)!;
-  const reached = overview?.limits.filter((l) => l.enabled && l.used >= l.maxTokens).length ?? 0;
+  const reached = (overview?.limits.filter((l) => l.enabled && l.used >= l.maxTokens).length ?? 0) + (overview ? creditLimitsReached(overview.credits) : 0);
   const usedModels = overview ? [...new Set(overview.byModel.map((m) => m.model))] : [];
 
   return (
@@ -276,7 +290,15 @@ function Console({ email, onExit, onSignOut, onExpired }: { email: string; onExi
           ) : tab === "users" ? (
             <UsersTab refreshKey={loadedAt} />
           ) : tab === "limits" ? (
-            <LimitsTab limits={overview.limits} models={models} usedModels={usedModels} onChange={() => void load()} />
+            <div className="flex flex-col gap-8">
+              <CreditLimitsPanel status={overview.credits} onSaved={() => void load()} />
+              <section className="flex flex-col gap-3" aria-label="AI text tokens">
+                <h2 className="text-base font-medium">AI text tokens</h2>
+                <LimitsTab limits={overview.limits} models={models} usedModels={usedModels} onChange={() => void load()} />
+              </section>
+            </div>
+          ) : tab === "admins" ? (
+            <AdminsTab me={email} canChangePassword={canChangePassword} onExpired={onExpired} />
           ) : tab === "models" ? (
             <ModelsTab models={models} agent={overview.agent} onChange={() => void load()} />
           ) : (

@@ -158,7 +158,7 @@ function UsageDetails({ usage, onChange }: { usage: UsageSummary; onChange: (u: 
 
       {usage.estimate && (
         <p className="text-[11px] leading-snug text-amber-700 dark:text-amber-300/90">
-          {usage.model} isn&apos;t in the app&apos;s price list, so its costs are estimates (counted at gpt-5&apos;s price).
+          {usage.model} isn&apos;t in the app&apos;s price list, so its costs are estimates (counted at gpt-5.5&apos;s price).
         </p>
       )}
     </div>

@@ -17,6 +17,8 @@
     "test:xss": "node scripts/build-runtime.mjs && node scripts/build-magicui.mjs && node scripts/build-lottie.mjs && tsx scripts/test-xss.ts",
     "test:remocn": "node scripts/build-runtime.mjs && node scripts/build-remocn.mjs && tsx scripts/test-remocn.ts",
     "db:import-sqlite": "tsx scripts/migrate-sqlite-to-postgres.ts",
+    "e2e:film": "tsx --conditions=react-server --tsconfig tsconfig.json scripts/e2e-film.ts",
+    "eval:director": "tsx --conditions=react-server --tsconfig tsconfig.json scripts/eval-director.ts",
     "record:mp4": "tsx --conditions=react-server --tsconfig tsconfig.json scripts/record-mp4.ts"
   },
   "dependencies": {

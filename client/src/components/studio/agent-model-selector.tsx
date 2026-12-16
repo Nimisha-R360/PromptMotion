@@ -32,8 +32,9 @@ const PROVIDERS: { id: LlmProvider; name: string; models: { id: string; name: st
     id: "openai",
     name: "OpenAI",
     models: [
-      { id: "gpt-5", name: "GPT-5" },
-      { id: "gpt-5-mini", name: "GPT-5 mini" },
+      { id: "gpt-5.5", name: "GPT-5.5" },
+      { id: "gpt-5.4", name: "GPT-5.4" },
+      { id: "gpt-5.4-mini", name: "GPT-5.4 mini" },
     ],
   },
   {

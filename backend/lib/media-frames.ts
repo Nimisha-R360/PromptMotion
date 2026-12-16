@@ -61,6 +61,33 @@ function frameAt(file: string, seconds: number, signal?: AbortSignal): Promise<B
 }
 
 /**
+ * Up to four frames as one picture, a 2 × 2 grid (left to right, top to bottom), no bigger than one frame: the checker
+ * sees four moments for the cost of one picture.
+ */
+export async function frameGrid(frames: Buffer[]): Promise<Frame> {
+  const meta = await sharp(frames[0]).metadata();
+  const w = Math.max(2, Math.round((meta.width ?? MAX_SIDE) / 2));
+  const h = Math.max(2, Math.round((meta.height ?? MAX_SIDE) / 2));
+  const tiles = await Promise.all(frames.slice(0, 4).map((f) => sharp(f).resize(w, h, { fit: "fill" }).toBuffer()));
+  const data = await sharp({ create: { width: w * 2, height: h * 2, channels: 3, background: "#000000" } })
+    .composite(tiles.map((input, i) => ({ input, left: (i % 2) * w, top: Math.floor(i / 2) * h })))
+    .jpeg({ quality: 82 })
+    .toBuffer();
+  return { data, mime: "image/jpeg" };
+}
+
+/**
+ * Frames of a clip already on disk at the given seconds, as small JPEGs (the films checker: one a second). Throws when
+ * ffmpeg is missing or the clip can't be read.
+ */
+export async function framesAt(file: string, times: number[], signal?: AbortSignal): Promise<Frame[]> {
+  if (!(await canExtractFrames())) throw new Error("ffmpeg is not installed on the server (set FFMPEG_PATH or add ffmpeg to the PATH)");
+  const frames: Frame[] = [];
+  for (const t of times) frames.push({ data: await frameAt(file, t, signal), mime: "image/jpeg" });
+  return frames;
+}
+
+/**
  * `count` frames spread over a clip (start, middle, end …), as small JPEGs. Throws when ffmpeg is missing or the clip
  * can't be read: callers decide whether that blocks (content safety) or is skipped (quality checks).
  */

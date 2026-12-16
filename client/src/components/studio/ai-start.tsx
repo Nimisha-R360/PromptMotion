@@ -7,6 +7,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useEntrance } from "@/components/auth/motion";
 import { EXAMPLES } from "@/components/films/film-chat";
 import { AiOptions, NO_PICKS, aiChoices, aiCost, type AiPicks } from "@/components/films/ai-options";
+import { ImprovePrompt } from "@/components/films/improve-prompt";
 import { AiList, AiSide } from "@/components/home/ai-work";
 import type { AiChoices } from "@/lib/films-api";
 import type { FilmKind } from "@backend/lib/film/types";
@@ -112,10 +113,22 @@ export function AiStart({
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="min-w-0 text-xs leading-snug text-muted-foreground">Nothing is spent until you approve · {aiCost(kind, picks)}</span>
-              <Button size="lg" className="px-4" onClick={submit} disabled={!canSubmit} title="Ctrl/⌘ + Enter">
-                {busy && <Loader2 className="animate-spin" />} {words.plan}
-                {!busy && <ArrowRight />}
-              </Button>
+              <div className="flex items-center gap-1">
+                <ImprovePrompt
+                  kind={kind}
+                  text={prompt}
+                  choices={aiChoices(kind, picks)}
+                  onText={(t) => {
+                    setPrompt(t);
+                    inputRef.current?.focus();
+                  }}
+                  disabled={busy}
+                />
+                <Button size="lg" className="px-4" onClick={submit} disabled={!canSubmit} title="Ctrl/⌘ + Enter">
+                  {busy && <Loader2 className="animate-spin" />} {words.plan}
+                  {!busy && <ArrowRight />}
+                </Button>
+              </div>
             </div>
           </div>
           <div className="md:col-span-2">

@@ -7,6 +7,7 @@ import { exec, one, query, DATA_DIR } from "@/lib/db";
 import { signProjectView } from "@/lib/signed";
 import type { SlideSpec } from "@/runtime/types";
 import type { MediaAsset } from "@/lib/types";
+import { checkImage, checkVideo, FileRejected } from "@/lib/file-check";
 
 const UPLOAD_DIR = path.join(DATA_DIR, "uploads");
 export const IMAGE_MIME: Record<string, string> = {
@@ -34,32 +35,18 @@ export const mediaMime = (fileName: string) => {
 };
 
 /** An upload whose contents are not an allowed image / video clip (the message says why). */
-export class MediaRejectedError extends Error {}
-
-const ascii = (b: Buffer, from: number, to: number) => b.subarray(from, to).toString("latin1");
-
-/** The real type of an image / video clip from its first bytes — the file name's extension is never trusted. */
-function sniffMime(b: Buffer): string | undefined {
-  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
-  if (/^GIF8[79]a$/.test(ascii(b, 0, 6))) return "image/gif";
-  if (ascii(b, 0, 4) === "RIFF" && ascii(b, 8, 12) === "WEBP") return "image/webp";
-  if (b.length >= 4 && b.readUInt32BE(0) === 0x1a45dfa3) return "video/webm";
-  const box = ascii(b, 4, 8);
-  if (box === "ftyp") return ascii(b, 8, 12) === "qt  " ? "video/quicktime" : "video/mp4";
-  if (["moov", "mdat", "wide", "free", "skip", "pnot"].includes(box)) return "video/quicktime";
-  return undefined;
-}
+export { FileRejected as MediaRejectedError };
 
 /**
  * Check an uploaded image / video clip and make it safe to store and serve:
- *  - the contents must really be the kind of file claimed (magic bytes), whatever the extension says;
+ *  - the contents must really be the kind of file claimed (magic bytes), whatever the extension says, and must open:
+ *    a picture in full and of a sensible size, a clip with a picture that plays (lib/file-check.ts);
  *  - SVGs can carry scripts, so they are rendered to PNG (librsvg runs no scripts) and never stored as SVG.
  * Throws MediaRejectedError when the file is not acceptable.
  */
 export async function safeMedia(data: Buffer, claimed: string): Promise<{ data: Buffer; mime: string }> {
   if (claimed === "image/svg+xml") {
-    if (!/<svg[\s>]/i.test(data.subarray(0, 65536).toString("utf8"))) throw new MediaRejectedError("it is not an SVG image");
+    if (!/<svg[\s>]/i.test(data.subarray(0, 65536).toString("utf8"))) throw new FileRejected("it is not an SVG image");
     try {
       const png = await sharp(data, { density: 144, limitInputPixels: 40_000_000 })
         .resize({ width: 2400, height: 2400, fit: "inside", withoutEnlargement: true })
@@ -67,13 +54,11 @@ export async function safeMedia(data: Buffer, claimed: string): Promise<{ data: 
         .toBuffer();
       return { data: png, mime: "image/png" };
     } catch {
-      throw new MediaRejectedError("the SVG image could not be read");
+      throw new FileRejected("the SVG image could not be read");
     }
   }
-  const real = sniffMime(data);
-  const kind = claimed.split("/")[0];
-  if (!real || real.split("/")[0] !== kind) throw new MediaRejectedError(`its contents are not ${kind === "video" ? "a video clip" : "an image"}`);
-  return { data, mime: real };
+  const real = claimed.startsWith("video/") ? await checkVideo(data) : await checkImage(data);
+  return { data, mime: real.mime };
 }
 
 /** `source`: where the file came from when it isn't the user's own upload (e.g. "pixabay" for a stock clip). */

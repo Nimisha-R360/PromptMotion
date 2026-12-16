@@ -17,7 +17,7 @@ export const LLM_PROVIDERS: LlmProvider[] = ["local", "anthropic", "openai", "gr
 
 export const DEFAULT_MODELS: Record<Exclude<LlmProvider, "local">, string> = {
   anthropic: process.env.ANTHROPIC_MODEL ?? "claude-opus-5-5",
-  openai: process.env.OPENAI_MODEL ?? "gpt-5",
+  openai: process.env.OPENAI_MODEL ?? "gpt-5.5",
   groq: process.env.GROQ_MODEL ?? "openai/gpt-oss-120b",
 };
 
@@ -58,7 +58,7 @@ type SettingKey = (typeof KEYS)[number];
  */
 export const AUX_MODELS: Record<CloudProvider, string> = {
   anthropic: process.env.ANTHROPIC_AUX_MODEL ?? "claude-haiku-5-5",
-  openai: process.env.OPENAI_AUX_MODEL ?? "gpt-5-mini",
+  openai: process.env.OPENAI_AUX_MODEL ?? "gpt-5.4-mini",
   groq: process.env.GROQ_AUX_MODEL ?? DEFAULT_MODELS.groq,
 };
 
@@ -279,6 +279,13 @@ export interface CloudVisionOptions {
   schema: Record<string, unknown>;
   signal?: AbortSignal;
   purpose?: UsagePurpose;
+  /**
+   * room for the answer, thinking included (default 2000: a few short verdicts). A reasoning model (GPT-5 mini) comparing
+   * many pictures with a long description needs more.
+   */
+  maxTokens?: number;
+  /** ChatGPT: how sharp the pictures are seen (default "low": ~512 px, cheapest); "high" to see small details */
+  detail?: "low" | "high";
 }
 
 /** One schema-constrained answer about images, on the provider's aux model. Returns the raw JSON text. */
@@ -296,7 +303,7 @@ export async function cloudVisionChat(cloud: { provider: CloudProvider; apiKey: 
     const res = await anthropicFor(cloud.apiKey).beta.messages.create(
       {
         model: cloud.model,
-        max_tokens: 2000,
+        max_tokens: opts.maxTokens ?? 2000,
         system: [{ type: "text", text: staticPart, cache_control: { type: "ephemeral" } }, ...(dynamicPart ? [{ type: "text" as const, text: dynamicPart }] : [])],
         messages: [{ role: "user", content }],
         output_config: { effort: "low", format: { type: "json_schema", schema } },
@@ -316,13 +323,13 @@ export async function cloudVisionChat(cloud: { provider: CloudProvider; apiKey: 
   const parts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = [];
   for (const img of opts.images) {
     parts.push({ type: "text", text: img.label });
-    parts.push({ type: "image_url", image_url: { url: `data:${img.mime};base64,${img.data.toString("base64")}`, detail: "low" } });
+    parts.push({ type: "image_url", image_url: { url: `data:${img.mime};base64,${img.data.toString("base64")}`, detail: opts.detail ?? "low" } });
   }
   parts.push({ type: "text", text: opts.text });
   const res = await chatClientFor(cloud.provider as "openai", cloud.apiKey).chat.completions.create(
     {
       model: cloud.model,
-      max_completion_tokens: 2000,
+      max_completion_tokens: opts.maxTokens ?? 2000,
       messages: [
         { role: "system", content: flattenSystem(opts.system) },
         { role: "user", content: parts },

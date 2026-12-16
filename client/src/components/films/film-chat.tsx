@@ -5,15 +5,22 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CircleCheck,
   Clapperboard,
   Download,
   Image as ImageIcon,
   Loader2,
   MapPin,
   Mic,
+  Music,
+  Palette,
   RefreshCw,
+  Smartphone,
+  ScanSearch,
   Send,
+  Sparkles,
   Square,
+  TriangleAlert,
   Upload,
   Video,
   WandSparkles,
@@ -23,13 +30,22 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useFilm, type StepReport } from "@/hooks/use-film";
+import { brandApi, brandAssetUrl } from "@/lib/brand-api";
 import { exportUrl, filmsApi, itemUrl, takeFirstMessage, type KieStatus } from "@/lib/films-api";
 import { cn } from "@/lib/utils";
+import { brandIsSetUp, filmMusic, type BrandKit } from "@backend/lib/brand-types";
 import { planSeconds } from "@backend/lib/film/plan";
 import {
+  CHECKS,
   creditsLabel,
   ELEVENLABS_VOICES,
   estimateCredits,
+  GRAPHIC_KINDS,
+  hasProblem,
+  isFilmedShot,
+  isScreenShot,
+  pictureIsRight,
+  planLanguage,
   stagesOf,
   styleOf,
   type Film,
@@ -41,8 +57,13 @@ import {
   type FilmRedo,
   type FilmShot,
   type FilmStage,
+  type FilmVideoFix,
+  VIDEO_MODEL_IDS,
+  VIDEO_MODELS,
 } from "@backend/lib/film/types";
 import { VOICES } from "@backend/lib/voice/voices";
+import { BrandKitSheet } from "./brand-kit";
+import { ImprovePrompt } from "./improve-prompt";
 import { KieBudget } from "./budget";
 import { Pick } from "./films-page";
 import { StepConfirmDialog } from "./step-confirm";
@@ -93,12 +114,19 @@ export function FilmChat({
   const [pending, setPending] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [exporting, setExporting] = useState(false);
+  // the team's brand kit (a video's director reads it; the final edit uses its logo, colours, app screens and music)
+  const [brand, setBrand] = useState<BrandKit | null>(null);
+  const [brandOpen, setBrandOpen] = useState(false);
+  useEffect(() => {
+    brandApi.get().then(setBrand, () => undefined);
+  }, []);
   const abort = useRef<AbortController | null>(null);
   // steps that run one after the other (each needs the one before it): pictures → storyboard → videos → film
   const queue = useRef<QueueStep[]>([]);
   const current = useRef<{ kind: FilmItemKind; targets: string[]; since: string } | null>(null);
 
-  const send = async (text: string) => {
+  /** `fix`: sent by "Fix it" on a shot's video */
+  const send = async (text: string, fix?: FilmVideoFix) => {
     const t = text.trim();
     if (t.length < 2 || abort.current) return;
     const ac = new AbortController();
@@ -106,7 +134,7 @@ export function FilmChat({
     setPending(t);
     setDraft("");
     try {
-      setFilm(await filmsApi.chat(filmId, t, ac.signal));
+      setFilm(await filmsApi.chat(filmId, t, ac.signal, fix));
     } catch (e) {
       if (!ac.signal.aborted) toast.error((e as Error).message, { duration: 10_000 });
       setDraft(t);
@@ -172,14 +200,15 @@ export function FilmChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when what's being made changes
   }, [film, running]);
 
-  /** start these steps in order; `ask`: confirm the total first */
-  const runSteps = (steps: QueueStep[], ask: { title: string; credits: number } | null) => {
+  /** start these steps in order; `ask`: confirm the total first (with `warn` above it) */
+  const runSteps = (steps: QueueStep[], ask: { title: string; credits: number; warn?: string } | null) => {
     const go = () => {
-      queue.current = [...steps];
+      // a step with nothing to make (e.g. every shot shows an app screen) is skipped, not treated as a failure
+      queue.current = steps.filter((x) => x === "export" || x.targets.length > 0);
       if (film && !running) void advance(film);
     };
     if (!ask || ask.credits <= 0) return go();
-    setConfirm({ title: ask.title, text: `About ${creditsLabel(ask.credits)} from the team's kie.ai balance.`, go });
+    setConfirm({ title: ask.title, text: `${ask.warn ? `${ask.warn} ` : ""}About ${creditsLabel(ask.credits)} from the team's kie.ai balance.`, go });
   };
 
   if (!film)
@@ -207,6 +236,11 @@ export function FilmChat({
         <span className="ml-auto text-sm text-muted-foreground">
           {image ? "Spent on these pictures" : "This film so far"}: <b className="text-foreground">{creditsLabel(spent)}</b>
         </span>
+        {!image && (
+          <Button size="sm" variant="outline" onClick={() => setBrandOpen(true)} title="Your brand name, what the product does, logo, colours, app screens and music: used in every video">
+            <Palette /> Brand kit{brand && !brandIsSetUp(brand) ? " (not set up)" : ""}
+          </Button>
+        )}
       </header>
       <KieBudget status={kie} onChange={onKie} compact />
       <Stepper film={film} onGo={(stage) => void save({ stage })} />
@@ -214,6 +248,8 @@ export function FilmChat({
       <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)]">
         <ChatPanel
           film={film}
+          brand={brand}
+          onBrand={() => setBrandOpen(true)}
           reports={reports}
           pending={pending}
           draft={draft}
@@ -265,7 +301,7 @@ export function FilmChat({
               onMake={(targets) => void make("look", targets, WHAT.look)}
               next={{
                 label: "Approve & make the storyboard",
-                credits: missing(film, "frame").reduce((t) => t + estimateCredits("frame", film.settings), 0),
+                credits: missing(film, "frame").reduce((t, id) => t + estimateCredits("frame", film.settings, shotOf(film, id)), 0),
                 go: () => void save({ stage: "frames" }).then(() => runSteps([{ kind: "frame", targets: missing(film, "frame") }], null)),
               }}
             />
@@ -274,14 +310,20 @@ export function FilmChat({
               film={film}
               setFilm={setFilm}
               kind="frame"
-              intro="The first picture of each shot. Each one continues from the shot before, in the same place. Check them now: a video made from a wrong picture is wasted."
+              intro="The first picture of each shot. Each one continues from the shot before, in the same place. Each is checked against its shot; look at them too: a video made from a wrong picture is wasted."
               onMake={(targets) => void make("frame", targets, WHAT.frame)}
+              onFix={(t, fix) => void send(t, fix)}
+              fixing={!!pending}
               next={{
                 label: "Approve & make the videos",
                 credits: missing(film, "clip").reduce((t, id) => t + estimateCredits("clip", film.settings, shotOf(film, id)), 0),
                 go: () =>
                   void save({ stage: "clips" }).then(() =>
-                    runSteps([{ kind: "clip", targets: missing(film, "clip") }], { title: `Make ${missing(film, "clip").length} videos?`, credits: missing(film, "clip").reduce((t, id) => t + estimateCredits("clip", film.settings, shotOf(film, id)), 0) }),
+                    runSteps([{ kind: "clip", targets: missing(film, "clip") }], {
+                      title: `Make ${missing(film, "clip").length} videos?`,
+                      credits: missing(film, "clip").reduce((t, id) => t + estimateCredits("clip", film.settings, shotOf(film, id)), 0),
+                      warn: badPictures(film, missing(film, "clip")),
+                    }),
                   ),
               }}
             />
@@ -290,8 +332,11 @@ export function FilmChat({
               film={film}
               setFilm={setFilm}
               kind="clip"
-              intro="Each shot brought to life, with the characters' voices when they speak. Redo any that went wrong (only that one is charged again)."
+              intro="Each shot brought to life, with the characters' voices when they speak. Each video is checked against its shot. Redo any that went wrong (only that one is charged again)."
               onMake={(targets) => void make("clip", targets, WHAT.clip)}
+              onFix={(t, fix) => void send(t, fix)}
+              fixing={!!pending}
+              onVideoModel={(videoModel) => void save({ settings: { videoModel } })}
               next={{
                 label: "Approve & finish the film",
                 credits: missing(film, "voice").reduce((t, id) => t + estimateCredits("voice", film.settings, shotOf(film, id)), 0),
@@ -299,7 +344,7 @@ export function FilmChat({
               }}
             />
           ) : (
-            <FinalStage film={film} save={save} exporting={exporting || (running && film.items.some((i) => i.kind === "voice" && i.status === "running"))} onVoices={(t) => void make("voice", t, WHAT.voice)} onExport={() => void putTogether()} />
+            <FinalStage film={film} brand={brand} onBrand={() => setBrandOpen(true)} save={save} exporting={exporting || (running && film.items.some((i) => i.kind === "voice" && i.status === "running"))} onVoices={(t) => void make("voice", t, WHAT.voice)} onExport={() => void putTogether()} />
           )}
           {stageIndex > 0 && film.stage !== "final" && (
             <p className="text-xs text-muted-foreground">
@@ -311,6 +356,7 @@ export function FilmChat({
         </section>
       </div>
       <StepConfirmDialog confirm={confirm} onClose={() => setConfirm(null)} />
+      {!image && <BrandKitSheet open={brandOpen} onOpenChange={setBrandOpen} brand={brand} onChange={setBrand} />}
     </div>
   );
 }
@@ -328,9 +374,31 @@ function missing(film: Film, kind: FilmItemKind): string[] {
   if (kind === "look") return plan.characters.filter((c) => !isChosen(film, "look", c.id) && !running(c.id)).map((c) => c.id);
   return plan.shots
     .filter((s) => !isChosen(film, kind, s.id) && !running(s.id))
-    .filter((s) => (kind === "voice" ? s.narration.trim() : true))
+    .filter((s) => (kind === "voice" ? s.narration.trim() : !isScreenShot(s)))
     .filter((s) => (kind === "clip" ? isChosen(film, "frame", s.id) : true))
     .map((s) => s.id);
+}
+
+/** "Shot 1's and shot 3's pictures have a problem the checker found…" for the shots about to get videos ("" when none) */
+function badPictures(film: Film, shots: string[]): string {
+  const n = shots
+    .filter((id) => hasProblem(film.items.find((i) => i.kind === "frame" && i.target === id && i.chosen && i.status === "done")))
+    .map((id) => film.plan!.shots.findIndex((s) => s.id === id) + 1);
+  if (!n.length) return "";
+  const which = n.length === 1 ? `Shot ${n[0]}’s picture has` : `The pictures of shots ${n.slice(0, -1).join(", ")} and ${n.at(-1)} have`;
+  return `Careful: ${which} a problem the checker found, and a video usually keeps it. Fix ${n.length === 1 ? "it" : "them"} first, or press Ignore on the warning if the checker is wrong.`;
+}
+
+/** the chat message "Fix it" sends: the problems the checker found, for the director to change the shot */
+function fixMessage(film: Film, item: FilmItem): string {
+  const n = film.plan!.shots.findIndex((s) => s.id === item.target) + 1;
+  const what = item.kind === "frame" ? "storyboard picture" : "video";
+  const problems = (item.check?.issues ?? []).map((i) => `${CHECKS[i.check]}: ${i.note.replace(/[.\s]+$/, "")}`).join("; ");
+  const fix = item.check?.fix ? ` It should show: ${item.check.fix}` : "";
+  // a video whose storyboard picture is right: the picture stays, only the video is made again
+  const frame = film.items.find((i) => i.kind === "frame" && i.target === item.target && i.chosen && i.status === "done");
+  const keep = item.kind === "clip" && pictureIsRight(frame) ? " Keep the storyboard picture as it is (it was checked and looks right): only the video needs to be made again." : "";
+  return `The checker found problems in shot ${n}’s ${what}: ${problems}.${fix} Rewrite shot ${n}’s description cleanly so it simply describes the right version, and keep everything else the same.${keep}`;
 }
 
 function redoCost(film: Film, redo: FilmRedo[]): number {
@@ -340,7 +408,7 @@ function redoCost(film: Film, redo: FilmRedo[]): number {
 function wholeFilmCost(film: Film): number {
   const plan = film.plan!;
   const s = film.settings;
-  return plan.characters.length * estimateCredits("look", s) + plan.shots.reduce((t, x) => t + estimateCredits("frame", s) + estimateCredits("clip", s, x) + (x.narration.trim() ? estimateCredits("voice", s, x) : 0), 0);
+  return plan.characters.length * estimateCredits("look", s) + plan.shots.reduce((t, x) => t + estimateCredits("frame", s, x) + estimateCredits("clip", s, x) + (x.narration.trim() ? estimateCredits("voice", s, x) : 0), 0);
 }
 
 /** the picture box for each size */
@@ -397,6 +465,8 @@ function Stepper({ film, onGo }: { film: Film; onGo: (stage: FilmStage) => void 
 
 function ChatPanel({
   film,
+  brand,
+  onBrand,
   reports,
   pending,
   draft,
@@ -406,6 +476,8 @@ function ChatPanel({
   onRedo,
 }: {
   film: Film;
+  brand: BrandKit | null;
+  onBrand: () => void;
   reports: StepReport[];
   pending: string | null;
   draft: string;
@@ -435,6 +507,14 @@ function ChatPanel({
                 ? "Hi! Tell me about your picture: what's in it, where it will be posted, and any words it should show. I’ll describe it for you to approve before anything is made."
                 : "Hi! Tell me about your video: who is in it, what happens, how long it should be, and where it will be posted. I’ll write the characters, places and shots for you to approve."}
             </Bubble>
+            {film.kind === "film" && brand && !brandIsSetUp(brand) && (
+              <div className="flex flex-col gap-1.5 rounded-lg border border-dashed p-2.5 text-xs text-muted-foreground">
+                <span>Tip: set up the brand kit first (your brand name, what your product does, logo, app screens and music). Then the director doesn’t have to guess, and your videos end with your logo.</span>
+                <Button size="xs" variant="outline" className="self-start" onClick={onBrand}>
+                  <Palette /> Set up the brand kit
+                </Button>
+              </div>
+            )}
             <div className="flex flex-col gap-2">
               {EXAMPLES[film.kind].map((e) => (
                 <button key={e} onClick={() => setDraft(e)} className="rounded-lg border px-3 py-2 text-left text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground">
@@ -493,6 +573,7 @@ function ChatPanel({
           className="max-h-40 min-h-11 resize-none"
           disabled={!!pending}
         />
+        {!film.plan && <ImprovePrompt compact kind={film.kind} text={draft} onText={setDraft} disabled={!!pending} />}
         <Button type="submit" size="icon" disabled={!!pending || draft.trim().length < 2} aria-label="Send">
           <Send />
         </Button>
@@ -557,7 +638,34 @@ function PlanStage({ film, busy, onApprove }: { film: Film; busy: boolean; onApp
           </li>
         ))}
       </ol>
+      <FilmWords film={film} />
     </>
+  );
+}
+
+/** what the app adds itself: the end screen, the small print; and the narration's language when it isn't English */
+function FilmWords({ film }: { film: Film }) {
+  const plan = film.plan!;
+  const language = planLanguage(plan);
+  if (!plan.endCard && !plan.note && language === "English") return null;
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-dashed p-3 text-xs text-muted-foreground">
+      {plan.endCard && (
+        <p>
+          <b className="text-foreground">End screen:</b> “{plan.endCard}”, with your logo and brand colour (from the brand kit).
+        </p>
+      )}
+      {plan.note && (
+        <p>
+          <b className="text-foreground">Small print:</b> “{plan.note}”, in a corner for the whole video.
+        </p>
+      )}
+      {language !== "English" && (
+        <p>
+          <b className="text-foreground">Language:</b> {language}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -581,15 +689,47 @@ function CharacterCard({ c }: { c: FilmCharacter }) {
   );
 }
 
+/** a graphic shot's words and numbers, exactly as the app will animate them */
+function GraphicText({ graphic: g }: { graphic: NonNullable<FilmShot["graphic"]> }) {
+  const numbers = g.kind === "counter" ? `${g.from ?? "0"} → ${g.to}` : g.kind === "price" ? `${g.from} → ${g.to}` : "";
+  return (
+    <p className="text-xs">
+      <b>Graphic:</b> {numbers && <span className="font-medium">{numbers} </span>}
+      {g.words && `“${g.words}”`}
+      {g.sub && <span className="text-muted-foreground"> · {g.sub}</span>}
+    </p>
+  );
+}
+
 function ShotText({ film, shot, n, compact }: { film: Film; shot: FilmShot; n: number; compact?: boolean }) {
   const name = (id: string) => film.plan!.characters.find((c) => c.id === id)?.name ?? id;
   return (
     <div className="flex flex-col gap-1 text-sm">
       <p className="font-medium">
         {n}. {shot.title} <span className="font-normal text-muted-foreground">· {shot.seconds} s{shot.place ? ` · ${name(shot.place)}` : ""}</span>
+        {isScreenShot(shot) && (
+          <Badge variant="outline" className="ml-2 font-normal">
+            <Smartphone /> App screen · free
+          </Badge>
+        )}
+        {shot.graphic && (
+          <Badge variant="outline" className="ml-2 font-normal">
+            <Sparkles /> {GRAPHIC_KINDS[shot.graphic.kind]} graphic · free
+          </Badge>
+        )}
       </p>
+      {isScreenShot(shot) && !compact && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={brandAssetUrl(shot.screen!)} alt="The app screen this shot shows" className="h-28 w-fit rounded border object-contain" />
+      )}
       <p className={cn("text-muted-foreground", compact && "line-clamp-3")}>{shot.action}</p>
-      {!compact && shot.camera && <p className="text-xs text-muted-foreground">Camera: {shot.camera}</p>}
+      {shot.graphic && <GraphicText graphic={shot.graphic} />}
+      {shot.onScreen && (
+        <p className="text-xs">
+          <b>On screen:</b> “{shot.onScreen}”
+        </p>
+      )}
+      {!compact && shot.camera && !isScreenShot(shot) && <p className="text-xs text-muted-foreground">Camera: {shot.camera}</p>}
       {shot.dialogue.map((d, i) => (
         <p key={i} className="text-xs">
           <b>{name(d.speaker)}:</b> “{d.line}”
@@ -718,13 +858,22 @@ function ItemsStage({
   kind,
   intro,
   onMake,
+  onFix,
+  fixing,
+  onVideoModel,
   next,
 }: {
   film: Film;
   setFilm: (f: Film) => void;
   kind: "look" | "frame" | "clip";
   intro: string;
+  /** the videos: switch the video model (e.g. when one is down on kie.ai) */
+  onVideoModel?: (model: Film["settings"]["videoModel"]) => void;
   onMake: (targets: string[]) => void;
+  /** a film's storyboard and videos: send the checker's problems to the director (the chat) */
+  onFix?: (text: string, fix?: FilmVideoFix) => void;
+  /** the director is busy with a message */
+  fixing?: boolean;
   /** the approve button to the next step (pictures have none: they're done) */
   next?: { label: string; credits: number; go: () => void };
 }) {
@@ -732,12 +881,23 @@ function ItemsStage({
   const targets = kind === "look" ? plan.characters.map((c) => c.id) : plan.shots.map((s) => s.id);
   const todo = missing(film, kind);
   const busy = film.items.some((i) => i.kind === kind && i.status === "running");
-  const ready = targets.every((t) => isChosen(film, kind, t));
+  // a shot showing one of the brand's app screens has no picture or video to make
+  const screen = (t: string) => kind !== "look" && isScreenShot(shotOf(film, t));
+  const ready = targets.every((t) => screen(t) || isChosen(film, kind, t));
   const cost = (t: string) => (kind === "look" ? estimateCredits("look", film.settings) : estimateCredits(kind, film.settings, shotOf(film, t)));
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
         <p className="min-w-64 flex-1 text-sm text-muted-foreground">{intro}</p>
+        {onVideoModel && (
+          <Pick
+            label="Video model"
+            value={film.settings.videoModel}
+            onChange={(v) => onVideoModel(v as Film["settings"]["videoModel"])}
+            options={VIDEO_MODEL_IDS.map((id) => [id, videoModelLabel(id)] as const)}
+            disabled={busy}
+          />
+        )}
         {todo.length > 0 && !busy && (
           <Button variant={ready ? "outline" : "default"} onClick={() => onMake(todo)}>
             {kind === "clip" ? <Video /> : <ImageIcon />} Make {todo.length} {whatOf(film, kind)} · {creditsLabel(todo.reduce((t, id) => t + cost(id), 0))}
@@ -756,20 +916,36 @@ function ItemsStage({
         )}
       </div>
       <div className={cn("grid gap-3", gridOf(film, kind, targets.length))}>
-        {targets.map((t, i) => (
-          <ItemCard key={t} film={film} setFilm={setFilm} kind={kind} target={t} cost={cost(t)} onRedo={() => onMake([t])}>
-            {kind === "look" ? (
-              <CharacterCard c={plan.characters.find((c) => c.id === t)!} />
-            ) : film.kind === "image" ? (
-              <PictureText shot={shotOf(film, t)} n={targets.length > 1 ? i + 1 : null} compact />
-            ) : (
+        {targets.map((t, i) =>
+          screen(t) ? (
+            <div key={t} className="flex flex-col gap-2 rounded-xl border p-2">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={brandAssetUrl(shotOf(film, t).screen!)} alt="" className={cn("w-full rounded-md bg-muted object-contain", BOX[film.aspect])} />
+              <p className="text-xs text-muted-foreground">Shows your app screen from the brand kit, slowly zooming: nothing to make.</p>
               <ShotText film={film} shot={shotOf(film, t)} n={i + 1} compact />
-            )}
-          </ItemCard>
-        ))}
+            </div>
+          ) : (
+            <ItemCard key={t} film={film} setFilm={setFilm} kind={kind} target={t} cost={cost(t)} onRedo={() => onMake([t])} onFix={onFix} fixing={fixing}>
+              {kind === "look" ? (
+                <CharacterCard c={plan.characters.find((c) => c.id === t)!} />
+              ) : film.kind === "image" ? (
+                <PictureText shot={shotOf(film, t)} n={targets.length > 1 ? i + 1 : null} compact />
+              ) : (
+                <ShotText film={film} shot={shotOf(film, t)} n={i + 1} compact />
+              )}
+            </ItemCard>
+          ),
+        )}
       </div>
     </>
   );
+}
+
+/** "Veo 3.1 Lite · 30 credits a clip", "Kling 4.0 Flash · 17 credits a second" */
+function videoModelLabel(id: Film["settings"]["videoModel"]) {
+  const m = VIDEO_MODELS[id];
+  const perClip = "only" in m.seconds;
+  return `${m.label} · ${perClip ? m.credits(4) : m.credits(1)} credits a ${perClip ? "clip" : "second"}`;
 }
 
 function ItemCard({
@@ -779,6 +955,8 @@ function ItemCard({
   target,
   cost,
   onRedo,
+  onFix,
+  fixing,
   children,
 }: {
   film: Film;
@@ -787,6 +965,8 @@ function ItemCard({
   target: string;
   cost: number;
   onRedo: () => void;
+  onFix?: (text: string, fix?: FilmVideoFix) => void;
+  fixing?: boolean;
   children: React.ReactNode;
 }) {
   const item = shownItem(film, kind, target);
@@ -818,7 +998,7 @@ function ItemCard({
       ) : item.status === "failed" ? (
         <div className={cn(box, "flex items-center justify-center overflow-auto bg-destructive/10 p-2 text-xs text-destructive")}>{item.error}</div>
       ) : kind === "clip" ? (
-        <video src={itemUrl(film.id, item.id)} controls preload="metadata" className={cn(box, "bg-black object-contain")} />
+        <video src={itemUrl(film.id, item.id)} poster={frame ? itemUrl(film.id, frame.id) : undefined} controls preload="metadata" className={cn(box, "bg-black object-contain")} />
       ) : (
         <a href={itemUrl(film.id, item.id)} target="_blank" rel="noreferrer">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -845,10 +1025,88 @@ function ItemCard({
           </Button>
         )}
         <Button size="xs" variant="outline" className="ml-auto" disabled={item?.status === "running" || (kind === "clip" && !frame)} onClick={onRedo}>
-          <RefreshCw /> {item ? "Redo" : "Make"} · {creditsLabel(cost)}
+          <RefreshCw /> {item ? "Redo" : "Make"} · {cost > 0 ? creditsLabel(cost) : "free"}
         </Button>
       </div>
+      {/* a graphic shot's words are drawn by the app, exactly as planned: nothing for the checker to compare */}
+      {onFix && item?.status === "done" && item.model !== "graphic" && <CheckPanel film={film} item={item} setFilm={setFilm} onFix={onFix} fixing={!!fixing} />}
+      {onFix && kind === "clip" && hasProblem(frame) && (
+        <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> This shot’s storyboard picture has a problem the checker found (go back to the Storyboard step to see it). A video made from it usually keeps it.
+        </p>
+      )}
       {children}
+    </div>
+  );
+}
+
+/** what the checker found on a storyboard picture or video: looks right, or the problems with Fix it / Ignore */
+function CheckPanel({
+  film,
+  item,
+  setFilm,
+  onFix,
+  fixing,
+}: {
+  film: Film;
+  item: FilmItem;
+  setFilm: (f: Film) => void;
+  onFix: (text: string, fix?: FilmVideoFix) => void;
+  fixing: boolean;
+}) {
+  const c = item.check;
+  const act = async (call: () => Promise<Film>) => {
+    try {
+      setFilm(await call());
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+  if (!c || c.status === "skipped")
+    return (
+      <div className="flex items-center gap-1 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1">{c?.note ? `Not checked: ${c.note}` : "Not checked against its shot yet."}</span>
+        <Button size="xs" variant="ghost" onClick={() => void act(() => filmsApi.check(film.id, item.id))} title="An AI looks at it and compares it with the shot (no kie.ai credits)">
+          <ScanSearch /> Check
+        </Button>
+      </div>
+    );
+  if (c.status === "running")
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Loader2 className="size-3.5 animate-spin" /> Checking it against the shot…
+      </p>
+    );
+  const again = item.basedOn ? " Made again automatically: the first version had a problem." : "";
+  if (c.status === "passed")
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+        <CircleCheck className="size-3.5 shrink-0" /> Checked: looks right.{again}
+      </p>
+    );
+  if (c.ignored) return <p className="text-xs text-muted-foreground">The checker’s warning was ignored.</p>;
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">
+      <p className="flex items-center gap-1.5 font-medium">
+        <TriangleAlert className="size-3.5 shrink-0" /> The checker found {c.issues.length === 1 ? "a problem" : `${c.issues.length} problems`}
+        {item.basedOn ? " (already the second try)" : ""}
+      </p>
+      <ul className="list-disc space-y-0.5 pl-4">
+        {c.issues.map((i) => (
+          <li key={i.check}>
+            <b>{CHECKS[i.check]}:</b> {i.note}
+          </li>
+        ))}
+      </ul>
+      {c.note && <p className="opacity-80">{c.note}</p>}
+      <div className="flex flex-wrap gap-1">
+        <Button size="xs" variant="secondary" disabled={fixing} onClick={() => onFix(fixMessage(film, item), item.kind === "clip" ? { kind: "clip", target: item.target } : undefined)} title="Sends these problems to the director, who changes the shot and offers to make it again">
+          <WandSparkles /> Fix it
+        </Button>
+        <Button size="xs" variant="ghost" onClick={() => void act(() => filmsApi.ignoreCheck(film.id, item.id))} title="The checker is wrong: stop showing this">
+          Ignore
+        </Button>
+      </div>
     </div>
   );
 }
@@ -857,12 +1115,16 @@ function ItemCard({
 
 function FinalStage({
   film,
+  brand,
+  onBrand,
   save,
   exporting,
   onVoices,
   onExport,
 }: {
   film: Film;
+  brand: BrandKit | null;
+  onBrand: () => void;
   save: (patch: Parameters<typeof filmsApi.update>[1]) => Promise<void>;
   exporting: boolean;
   onVoices: (targets: string[]) => void;
@@ -874,8 +1136,19 @@ function FinalStage({
   const local = film.settings.voiceEngine === "local";
   const voiceCost = todo.reduce((t, id) => t + estimateCredits("voice", film.settings, shotOf(film, id)), 0);
   const src = film.exported ? `${exportUrl(film.id)}?v=${encodeURIComponent(film.exported.at)}` : null;
+  // nothing to hear: no voice-over, nobody speaking on screen, no clip sound kept and no music
+  const silent =
+    !narrated.length && !plan.shots.some((s) => s.dialogue.length > 0 || (film.settings.clipSound && isFilmedShot(s))) && !(brand && filmMusic(brand, film.settings.music));
   return (
     <>
+      {silent && (
+        <p className="flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-200">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+          <span>
+            This video will have no sound: it has no voice-over and no music. Ask the director for a voice-over in the chat (the app’s own voice is free), or add music to the brand kit.
+          </span>
+        </p>
+      )}
       {narrated.length > 0 && (
         <div className="flex flex-wrap items-end gap-2 rounded-lg border p-3">
           <p className="flex min-w-56 flex-1 items-center gap-2 text-sm text-muted-foreground">
@@ -896,6 +1169,27 @@ function FinalStage({
           </Button>
         </div>
       )}
+      <div className="flex flex-wrap items-end gap-2 rounded-lg border p-3">
+        <p className="flex min-w-56 flex-1 items-center gap-2 text-sm text-muted-foreground">
+          <Music className="size-4 text-primary" />
+          {brand?.music.length
+            ? `Music plays quietly under the video: ${filmMusic(brand, film.settings.music)?.name ?? "none"}.`
+            : "No music yet: add tracks your team may use to the brand kit, and they play quietly under the video."}
+        </p>
+        {brand?.music.length ? (
+          <Pick
+            label="Music"
+            value={film.settings.music}
+            onChange={(v) => void save({ settings: { music: v } })}
+            options={[["auto", `Brand kit’s first (${brand.music[0].name})`], ["none", "No music"], ...brand.music.map((t) => [t.id, t.name] as const)]}
+            disabled={exporting}
+          />
+        ) : (
+          <Button variant="outline" onClick={onBrand}>
+            <Palette /> Add music
+          </Button>
+        )}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button onClick={onExport} disabled={exporting}>
           {exporting ? <Loader2 className="animate-spin" /> : <Clapperboard />} {film.exported ? "Put it together again" : "Put the film together"} (free)

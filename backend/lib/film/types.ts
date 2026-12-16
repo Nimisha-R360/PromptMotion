@@ -73,17 +73,63 @@ export interface FilmShot {
   seconds: number;
   /** ids of the characters in it (not the place) */
   cast: string[];
+  /** words the app shows over this shot (an offer, a step, a fact), sharp and spelled exactly; missing or "": none */
+  onScreen?: string;
+  /** one of the brand kit's app screens, shown instead of a filmed shot (nothing is made for it); missing or "": filmed */
+  screen?: string;
+  /** an animated graphic the app makes itself instead of a filmed shot (free, sharp words and numbers); missing: filmed */
+  graphic?: FilmGraphic;
+}
+
+// ───────────── graphic shots (lib/film/graphic.ts makes them, free) ─────────────
+
+/**
+ * headline: big words that clear into view ("2X POINTS") · counter: a number counting up ("1,000" → "2,000 points") ·
+ * price: the old price struck through and the new one landing ("₹999" → "₹499") · offer: a card with the offer and the
+ * brand's logo.
+ */
+export type FilmGraphicKind = "headline" | "counter" | "price" | "offer";
+export const GRAPHIC_KINDS: Record<FilmGraphicKind, string> = { headline: "Headline", counter: "Counter", price: "Price drop", offer: "Offer card" };
+export const GRAPHIC_KIND_IDS = Object.keys(GRAPHIC_KINDS) as [FilmGraphicKind, ...FilmGraphicKind[]];
+
+export interface FilmGraphic {
+  kind: FilmGraphicKind;
+  /** headline: the big words · counter: what is counted ("points") · price: what it's for ("Gift voucher") · offer: the offer */
+  words: string;
+  /** a smaller line: the kicker, the condition ("till 31 December"); missing: none */
+  sub?: string;
+  /** counter: the number it starts at · price: the old price; missing: none (a counter starts at 0) */
+  from?: string;
+  /** counter: the number it lands on · price: the new price */
+  to?: string;
 }
 
 export interface FilmPlan {
   characters: FilmCharacter[];
   shots: FilmShot[];
+  /** the closing line of the end screen, shown with the brand's logo and name (missing: no end screen) */
+  endCard?: string;
+  /** small print the app shows for the whole video, e.g. "T&C apply" or "Dramatisation" (missing: none) */
+  note?: string;
+  /** the language of the narration and the spoken lines (missing: English) */
+  language?: string;
 }
+
+/** a shot that shows one of the brand's app screens: no pictures or videos are made for it */
+export const isScreenShot = (s: Pick<FilmShot, "screen">) => !!s.screen;
+/** a shot that is one of the app's own animated graphics: made here for free, no AI pictures or videos */
+export const isGraphicShot = (s: Pick<FilmShot, "graphic">) => !!s.graphic;
+/** a shot filmed by the AI models (not an app screen or a graphic): the only kind that costs credits to make */
+export const isFilmedShot = (s: Pick<FilmShot, "screen" | "graphic">) => !s.screen && !s.graphic;
+/** what the narration is in */
+export const planLanguage = (plan: Pick<FilmPlan, "language"> | null | undefined) => plan?.language?.trim() || "English";
 
 export const MAX_SHOTS = 24;
 export const MAX_CHARACTERS = 10;
 export const MAX_LINES = 6;
 export const SHOT_SECONDS = { min: 3, max: 10, default: 6 };
+/** the end screen after the last shot (the plan's endCard line with the brand's logo and name), seconds */
+export const END_CARD_SECONDS = 3;
 
 // ───────────── what is made for a film ─────────────
 
@@ -108,7 +154,57 @@ export interface FilmItem {
   mime: string | null;
   createdAt: string;
   finishedAt: string | null;
+  /** the checker's verdict on a storyboard picture or video (null: not checked: uploads, voices, older versions) */
+  check: FilmCheck | null;
+  /** this version was made again automatically from that one, which had a problem */
+  basedOn: string | null;
 }
+
+// ───────────── the checker ─────────────
+
+/** what the checker looks at, with the label shown to the person */
+export const CHECKS = {
+  people: "People",
+  things: "Objects",
+  positions: "Positions",
+  no_text: "Text",
+  action_once: "Repeated action",
+  objects_stable: "Objects change",
+  one_shot: "Cuts",
+} as const;
+export type FilmCheckId = keyof typeof CHECKS;
+/** a storyboard picture: who and what is there, where, and no text */
+export const FRAME_CHECKS: FilmCheckId[] = ["people", "things", "positions", "no_text"];
+/** a video: the same, plus each action once, objects that stay the same, one continuous shot */
+export const CLIP_CHECKS: FilmCheckId[] = [...FRAME_CHECKS, "action_once", "objects_stable", "one_shot"];
+
+export interface FilmCheckIssue {
+  check: FilmCheckId;
+  note: string;
+}
+
+export interface FilmCheck {
+  status: "running" | "passed" | "failed" | "skipped";
+  issues: FilmCheckIssue[];
+  /** failed: what a corrected version must show */
+  fix: string | null;
+  /** skipped: why it couldn't be checked · failed: why it wasn't made again automatically */
+  note: string | null;
+  /** the person decided the warning is wrong */
+  ignored: boolean;
+}
+
+/** "Fix it" on a shot's video: the director changes the shot; only the video is made again when its picture is right */
+export interface FilmVideoFix {
+  kind: "clip";
+  target: string;
+}
+
+/** a storyboard picture that's right: it passed the check, or the person decided the warning is wrong */
+export const pictureIsRight = (i: Pick<FilmItem, "check"> | undefined) => i?.check?.status === "passed" || (i?.check?.status === "failed" && i.check.ignored);
+
+/** a problem the person hasn't dismissed */
+export const hasProblem = (i: Pick<FilmItem, "check"> | undefined) => i?.check?.status === "failed" && !i.check.ignored;
 
 export interface FilmSettings {
   /** how long the film should be, seconds (the shot list is written for this) */
@@ -126,6 +222,8 @@ export interface FilmSettings {
    * Shots with dialogue always keep it (it carries the voices).
    */
   clipSound: boolean;
+  /** background music: "auto" (the brand kit's first track), "none", or a brand kit track's id */
+  music: string;
 }
 
 /** what one step of a film has cost so far */
@@ -235,6 +333,7 @@ export const DEFAULT_FILM_SETTINGS: FilmSettings = {
   voice: "af_heart",
   captions: true,
   clipSound: false,
+  music: "auto",
 };
 
 /** the clip length a model makes for a shot of `seconds`: the nearest it can, never shorter if it can help it */
@@ -244,8 +343,9 @@ export function clipSeconds(model: VideoModelId, seconds: number): number {
   return only ? (only.find((o) => o >= s) ?? only[only.length - 1]) : s;
 }
 
-/** estimated credits for one item */
-export function estimateCredits(kind: FilmItemKind, settings: FilmSettings, shot?: Pick<FilmShot, "seconds" | "narration">): number {
+/** estimated credits for one item (an app screen or a graphic shot needs no AI picture or video: free) */
+export function estimateCredits(kind: FilmItemKind, settings: Pick<FilmSettings, "imageModel" | "videoModel" | "voiceEngine">, shot?: Pick<FilmShot, "seconds" | "narration" | "screen" | "graphic">): number {
+  if ((kind === "frame" || kind === "clip") && shot && !isFilmedShot(shot)) return 0;
   if (kind === "look" || kind === "frame") return IMAGE_MODELS[settings.imageModel].credits;
   if (kind === "clip") return VIDEO_MODELS[settings.videoModel].credits(clipSeconds(settings.videoModel, shot?.seconds ?? SHOT_SECONDS.default));
   if (settings.voiceEngine === "local") return 0;

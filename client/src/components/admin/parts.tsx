@@ -50,11 +50,11 @@ export function Switch({ checked, onChange, disabled, label }: { checked: boolea
 }
 
 /** A headline number. */
-export function StatTile({ label, value, hint, title }: { label: string; value: string; hint?: React.ReactNode; title?: string }) {
+export function StatTile({ label, value, hint, title, tone }: { label: string; value: string; hint?: React.ReactNode; title?: string; tone?: "warn" }) {
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-xl border bg-card px-4 py-3.5" title={title}>
       <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-2xl leading-tight font-semibold tracking-tight tabular-nums">{value}</span>
+      <span className={cn("text-2xl leading-tight font-semibold tracking-tight tabular-nums", tone === "warn" && "text-amber-600 dark:text-amber-400")}>{value}</span>
       {hint && <span className="truncate text-xs text-muted-foreground">{hint}</span>}
     </div>
   );

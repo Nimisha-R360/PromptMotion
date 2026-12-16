@@ -3,21 +3,21 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { exec, one } from "@/lib/db";
+import { one } from "@/lib/db";
 
 /**
  * kie.ai: one API key and one prepaid credit balance for every image, video and voice model
  * (docs.kie.ai). Generation is asynchronous: create a task, then ask for its state until it succeeds or fails.
  *
- *  - The key is kept on the server (app_settings `kie.apiKey`, or the KIE_API_KEY environment variable) and never
- *    sent to the browser.
+ *  - One key for the whole app: the one an admin saves in the admin console (app_settings `media.key.kie`, the same
+ *    key agents/generators/kie.ts uses), or the KIE_API_KEY environment variable. It is never sent to the browser.
  *  - Errors come back with HTTP 200 and an error `code` in the body; they are turned into plain sentences here.
  *  - Results are kept by kie.ai for 14 days and uploads for 24 hours, so everything is downloaded right away.
  */
 
 const API = "https://api.kie.ai";
 const UPLOAD_API = "https://kieai.redpandaai.co";
-const KEY_SETTING = "kie.apiKey";
+const KEY_SETTING = "media.key.kie";
 const TIMEOUT_MS = 30_000;
 /** the largest file downloaded from kie.ai (a 1080p clip of 30 s is about 40 MB) */
 const MAX_DOWNLOAD = 400 * 1024 * 1024;
@@ -36,21 +36,14 @@ export class KieError extends Error {
 
 export async function kieKey(): Promise<{ key: string | null; source: "app" | "env" | null }> {
   const row = await one<{ value: string }>(`SELECT value FROM app_settings WHERE key = $1`, [KEY_SETTING]);
-  if (row?.value) return { key: row.value, source: "app" };
+  if (row?.value?.trim()) return { key: row.value.trim(), source: "app" };
   const env = process.env.KIE_API_KEY?.trim();
   return env ? { key: env, source: "env" } : { key: null, source: null };
 }
 
-/** save the key ("" removes it) */
-export async function saveKieKey(key: string) {
-  if (key.trim())
-    await exec(`INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`, [KEY_SETTING, key.trim()]);
-  else await exec(`DELETE FROM app_settings WHERE key = $1`, [KEY_SETTING]);
-}
-
 async function requireKey(): Promise<string> {
   const { key } = await kieKey();
-  if (!key) throw new KieError(401, "Add your kie.ai API key first (AI films → kie.ai settings).");
+  if (!key) throw new KieError(401, "There's no kie.ai key yet. An admin can add it in the Admin console, under API keys.");
   return key;
 }
 

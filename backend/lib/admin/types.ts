@@ -86,6 +86,8 @@ export interface AdminOverview {
   agent: { provider: string; model: string; effort: string | null };
   /** image / video generations on Kie.ai (table media_usage) and the account's live credit balance */
   media: MediaOverview;
+  /** the kie.ai credit limits and what the team has used of them */
+  credits: CreditStatus;
 }
 
 /** Generations counted: attempts, of which succeeded / failed, and the Kie.ai credits they consumed. */
@@ -100,11 +102,66 @@ export interface MediaOverview {
   /** the Kie.ai balance right now (null when it can't be read: `creditsError` says why) */
   credits: number | null;
   creditsError?: string;
+  /** how long the balance lasts at the recent rate: credits a day over the last `basisDays` (up to 7) days */
+  runway: { perDay: number; basisDays: number; days: number | null };
   today: MediaTotals;
   month: MediaTotals;
   range: MediaTotals;
-  byModel: ({ kind: "image" | "video"; model: string; name: string | null } & MediaTotals)[];
-  recent: { id: string; at: string; kind: "image" | "video"; model: string; status: "success" | "failed" | "cancelled"; credits: number; seconds: number | null; elapsedMs: number; error: string | null }[];
+  /** the range's spending split by feature: always all four, in this order */
+  byFeature: ({ feature: MediaFeature } & MediaTotals)[];
+  byModel: ({ kind: MediaUsageKind; model: string; name: string | null } & MediaTotals)[];
+  /** models with failed or refused requests in the range, the most problems first */
+  problems: MediaProblems[];
+  /** `refused`: failed before kie.ai started a task (nothing charged) */
+  recent: { id: string; at: string; kind: MediaUsageKind; model: string; status: MediaUsageStatus; refused: boolean; credits: number; seconds: number | null; elapsedMs: number; error: string | null }[];
+}
+
+/** One model's problems: refused (kie.ai didn't start it: a bad request, blocked prompt, no key or no credits) and
+ *  failed (started but didn't finish), out of every request; with the latest error. */
+export interface MediaProblems {
+  kind: MediaUsageKind;
+  model: string;
+  name: string | null;
+  requests: number;
+  refused: number;
+  failed: number;
+  lastError: string | null;
+  lastAt: string;
+}
+
+/** what a kie.ai cost was for: slide pictures and clips; character and product pictures; AI pictures; AI videos */
+export type MediaFeature = "slides" | "characters" | "pictures" | "videos";
+export const MEDIA_FEATURES: MediaFeature[] = ["slides", "characters", "pictures", "videos"];
+
+/** what a kie.ai task made: pictures, videos, or voices (AI videos' narration) */
+export type MediaUsageKind = "image" | "video" | "audio";
+/** running: started, its credits are the estimate until kie.ai reports the real cost */
+export type MediaUsageStatus = "running" | "success" | "failed" | "cancelled";
+
+/** kie.ai credit limits (null: no limit). Running tasks count at their estimate. */
+export interface CreditLimits {
+  /** everyone together */
+  teamDay: number | null;
+  teamMonth: number | null;
+  /** each person (the same limit for everyone) */
+  personDay: number | null;
+  personMonth: number | null;
+  /** one AI video or set of AI pictures, all its steps and redos together */
+  perVideo: number | null;
+  /** warn (in the console and on the balance card) when the kie.ai balance is below this */
+  lowBalance: number | null;
+}
+
+export interface CreditStatus {
+  limits: CreditLimits;
+  /** credits the team has used today / this month */
+  teamDay: number;
+  teamMonth: number;
+  /** the most one person has used today / this month (null: nobody yet) */
+  topPersonDay: { name: string; credits: number } | null;
+  topPersonMonth: { name: string; credits: number } | null;
+  /** the balance is below `limits.lowBalance` */
+  low: boolean;
 }
 
 /** Usage counted for one user: language-model tokens (and their cost) and Kie.ai generations. */
@@ -140,4 +197,17 @@ export interface AdminUsers {
   users: AdminUser[];
   /** usage no user can be named for: projects made before accounts were on the server, or used signed out */
   unattributed: UserUsage;
+}
+
+/** the shortest admin password allowed */
+export const MIN_ADMIN_PASSWORD = 10;
+
+/** Someone who can sign in to the admin console. */
+export interface AdminAccount {
+  id: string;
+  email: string;
+  createdAt: string;
+  lastLoginAt: string | null;
+  /** hasn't chosen their own password yet */
+  mustChangePassword: boolean;
 }

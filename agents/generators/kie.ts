@@ -1,5 +1,6 @@
 import "server-only";
 import { exec, one } from "@backend/lib/db";
+import { creditLimitReason } from "@backend/lib/admin/credits";
 import { currentSignal } from "@agents/cancel";
 import { usageContext } from "@agents/usage";
 import { download, env, GenerationError, pause, type AspectRatio, type MediaKind, type MediaRequest, type MediaResult, type ProgressFn } from "./common";
@@ -12,7 +13,8 @@ import { download, env, GenerationError, pause, type AspectRatio, type MediaKind
  * result is downloaded and saved as a project asset at once.
  *
  * Key: the one saved in the admin console (app_settings `media.key.kie`), else KIE_API_KEY from the environment.
- * Every generation is recorded in media_usage (with the credits Kie reports) for the admin console.
+ * Every generation is recorded in media_usage (with the credits Kie reports) for the admin console, and the admin's
+ * credit limits are checked before a task starts.
  */
 
 const BASE = () => env("KIE_BASE_URL", "https://api.kie.ai").replace(/\/+$/, "");
@@ -274,6 +276,13 @@ async function generateOnce(kind: MediaKind, modelId: string, req: MediaRequest,
   const key = await kieKey();
   if (!key) throw new GenerationError(`${kind === "image" ? "Image" : "Video"} generation needs a Kie.ai API key: set KIE_API_KEY or add it in the admin console.`);
   const route = kieRoute(kind, modelId, req);
+  // the admin console's credit limits (the cost isn't known ahead, so a limit that is used up stops it); the person is
+  // the one the call is made for, else the project's owner
+  const ctx = usageContext();
+  const userId =
+    ctx?.userId ?? (ctx?.projectId ? ((await one<{ user_id: string | null }>(`SELECT user_id FROM projects WHERE id = $1`, [ctx.projectId]))?.user_id ?? null) : null);
+  const overLimit = await creditLimitReason({ userId, estimate: 0 });
+  if (overLimit) throw new GenerationError(overLimit);
   const signal = currentSignal();
   const started = Date.now();
   const run = { taskId: null as string | null, credits: 0 };

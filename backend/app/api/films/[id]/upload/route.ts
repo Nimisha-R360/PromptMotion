@@ -4,20 +4,13 @@ import path from "node:path";
 import { nanoid } from "nanoid";
 import { NextResponse } from "next/server";
 import { apiError } from "@/lib/api";
+import { checkImage, FileRejected, PHOTO } from "@/lib/file-check";
 import { chooseItem, filmDir, getFilm, insertItem } from "@/lib/film/data";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 15 * 1024 * 1024;
-
-/** what the file really is, from its first bytes (the browser's type isn't trusted) */
-function sniff(b: Buffer): { mime: string; ext: string } | null {
-  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { mime: "image/jpeg", ext: "jpg" };
-  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { mime: "image/png", ext: "png" };
-  if (b.subarray(0, 4).toString("latin1") === "RIFF" && b.subarray(8, 12).toString("latin1") === "WEBP") return { mime: "image/webp", ext: "webp" };
-  return null;
-}
 
 /**
  * A photo of a real product, person or place, as a character's look (free). It's used as is in the shots, or as the
@@ -37,8 +30,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!(file instanceof File)) return apiError(400, "no_file", "Add a photo.");
   if (file.size > MAX_BYTES) return apiError(413, "too_large", "That photo is over 15 MB.");
   const bytes = Buffer.from(await file.arrayBuffer());
-  const kind = sniff(bytes);
-  if (!kind) return apiError(415, "unsupported", "Use a JPG, PNG or WebP photo.");
+  // what it really is (the browser's type isn't trusted), and that it opens in full at a usable size
+  let kind;
+  try {
+    kind = await checkImage(bytes, PHOTO);
+  } catch (e) {
+    if (e instanceof FileRejected) return apiError(415, "unsupported", `That photo can't be used: ${e.message}.`);
+    throw e;
+  }
   const dest = path.join(filmDir(id), `upload-${nanoid(10)}.${kind.ext}`);
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
   await fs.promises.writeFile(dest, bytes);

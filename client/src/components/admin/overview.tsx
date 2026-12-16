@@ -1,54 +1,137 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, BarChart3, CircleCheck, CircleSlash, OctagonX, Table2 } from "lucide-react";
+import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AlertTriangle, ArrowRight, BarChart3, ChevronDown, CircleCheck, CircleSlash, Clapperboard, Loader2, MessageSquareText, OctagonX, Table2, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { PURPOSE_LABEL } from "@/lib/usage-format";
-import type { AdminOverview } from "@backend/lib/admin/types";
+import type { AdminOverview, MediaFeature, MediaUsageKind, MediaUsageStatus } from "@backend/lib/admin/types";
+import { usd } from "@backend/lib/film/types";
 import type { UsagePurpose } from "@backend/lib/usage-types";
 import { fmtCost, fmtExact, fmtNum, LimitMeter, limitTitle, Panel, providerName, StatTile, timeAgo } from "./parts";
 
 const RANGES = [7, 30, 90] as const;
 
-/** Overview: headline numbers, tokens per day, usage by model and purpose, the limits at a glance and recent calls. */
+type View = "text" | "media";
+const VIEW_KEY = "pm:admin-overview-view";
+const VIEWS: { id: View; label: string; icon: LucideIcon }[] = [
+  { id: "text", label: "AI text", icon: MessageSquareText },
+  { id: "media", label: "Pictures & videos", icon: Clapperboard },
+];
+
+/**
+ * Overview: headline numbers for both kinds of spending, then one view at a time: AI text (tokens per day, by model and
+ * purpose, token limits, recent calls) or pictures & videos (kie.ai: spend by feature and model, problems, recent).
+ */
 export function OverviewTab({ data, days, onDays, onOpenLimits }: { data: AdminOverview; days: number; onDays: (d: number) => void; onOpenLimits: () => void }) {
-  const avg = data.range.tokens / Math.max(1, data.days);
+  const [view, setView] = useState<View>(() => (localStorage.getItem(VIEW_KEY) === "media" ? "media" : "text"));
+  const pick = (v: View) => {
+    setView(v);
+    localStorage.setItem(VIEW_KEY, v);
+  };
   const agentName = data.agent.provider === "local" ? "Local model" : `${providerName(data.agent.provider)} · ${data.agent.model}`;
   const blocked = data.limits.filter((l) => l.enabled && l.used >= l.maxTokens).length;
+  const media = data.media;
+  const balance = balanceHint(media, data.credits.low);
+  const problems = media.problems.length;
+  /** a dot on a view that needs a look, and why */
+  const alerts: Record<View, string | null> = {
+    text: blocked ? `${blocked} token ${blocked === 1 ? "limit" : "limits"} reached` : null,
+    media: data.credits.low ? "credits running low" : problems ? `${problems} ${problems === 1 ? "model" : "models"} with failures` : null,
+  };
 
   return (
     <div className="flex flex-col gap-5">
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <StatTile label="Tokens today" value={fmtNum(data.today.tokens)} hint={`${fmtExact(data.today.calls)} model calls`} title={`${fmtExact(data.today.tokens)} tokens`} />
-        <StatTile label="Tokens this month" value={fmtNum(data.month.tokens)} hint={`${fmtNum(data.month.input)} in · ${fmtNum(data.month.output)} out`} title={`${fmtExact(data.month.tokens)} tokens`} />
-        <StatTile label="Spend this month" value={fmtCost(data.month.costUsd)} hint={`${fmtCost(data.range.costUsd)} in the last ${data.days} days`} />
-        <StatTile label="Agents run on" value={data.agent.provider === "local" ? "Local" : providerName(data.agent.provider)} hint={<span title={agentName}>{data.agent.provider === "local" ? "free, on this server" : data.agent.model}</span>} />
+        <StatTile
+          label="AI text this month"
+          value={fmtCost(data.month.costUsd)}
+          hint={`${fmtNum(data.month.tokens)} tokens · ${fmtNum(data.today.tokens)} today`}
+          title={`${fmtExact(data.month.tokens)} tokens this month`}
+        />
+        <StatTile
+          label="Pictures & videos this month"
+          value={dollars(media.month.credits)}
+          hint={`${fmtCredits(media.month.credits)} credits · ${fmtExact(media.month.succeeded)} made${media.month.failed ? ` · ${fmtExact(media.month.failed)} failed` : ""}`}
+          title="kie.ai credits, at 1 credit = $0.005"
+        />
+        <StatTile
+          label="kie.ai balance"
+          value={media.credits == null ? "Unavailable" : fmtCredits(Math.floor(media.credits))}
+          hint={balance.hint}
+          title={balance.title}
+          tone={balance.warn ? "warn" : undefined}
+        />
+        <StatTile
+          label="Agents run on"
+          value={data.agent.provider === "local" ? "Local" : providerName(data.agent.provider)}
+          hint={<span title={agentName}>{data.agent.provider === "local" ? "free, on this server" : data.agent.model}</span>}
+        />
       </div>
 
-      <Panel
-        title="Tokens per day"
-        description={`${fmtNum(data.range.tokens)} tokens in the last ${data.days} days · ${fmtNum(avg)} a day on average`}
-        action={
-          <div role="radiogroup" aria-label="Range" className="flex rounded-lg bg-muted p-0.5 text-xs">
-            {RANGES.map((r) => (
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div role="tablist" aria-label="What to show" className="flex rounded-lg bg-muted p-0.5 text-sm">
+          {VIEWS.map((v) => {
+            const on = view === v.id;
+            const alert = alerts[v.id];
+            return (
               <button
-                key={r}
-                role="radio"
-                aria-checked={days === r}
-                onClick={() => onDays(r)}
-                className={cn("rounded-md px-2.5 py-1 transition-colors", days === r ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+                key={v.id}
+                type="button"
+                role="tab"
+                id={`overview-tab-${v.id}`}
+                aria-selected={on}
+                aria-controls="overview-view"
+                onClick={() => pick(v.id)}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors",
+                  on ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground",
+                )}
               >
-                {r} days
+                <v.icon className="size-4" aria-hidden />
+                {v.label}
+                {alert && (
+                  <>
+                    <span className="size-1.5 rounded-full bg-amber-500" title={alert} aria-hidden />
+                    <span className="sr-only">({alert})</span>
+                  </>
+                )}
               </button>
-            ))}
-          </div>
-        }
-      >
+            );
+          })}
+        </div>
+        <div role="radiogroup" aria-label="Range" className="flex rounded-lg bg-muted p-0.5 text-xs">
+          {RANGES.map((r) => (
+            <button
+              key={r}
+              role="radio"
+              aria-checked={days === r}
+              onClick={() => onDays(r)}
+              className={cn("rounded-md px-2.5 py-1 transition-colors", days === r ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground")}
+            >
+              {r} days
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div role="tabpanel" id="overview-view" aria-labelledby={`overview-tab-${view}`} className="flex flex-col gap-5">
+        {view === "text" ? <TextView data={data} onOpenLimits={onOpenLimits} /> : <MediaView media={media} credits={data.credits} days={data.days} onOpenLimits={onOpenLimits} />}
+      </div>
+    </div>
+  );
+}
+
+/** AI text: tokens per day, by model and purpose, the token limits and the latest calls. */
+function TextView({ data, onOpenLimits }: { data: AdminOverview; onOpenLimits: () => void }) {
+  const avg = data.range.tokens / Math.max(1, data.days);
+  const blocked = data.limits.filter((l) => l.enabled && l.used >= l.maxTokens).length;
+  const recent = useFew(data.recent);
+  return (
+    <>
+      <Panel title="Tokens per day" description={`${fmtNum(data.range.tokens)} tokens and ${fmtCost(data.range.costUsd)} in the last ${data.days} days · ${fmtNum(avg)} tokens a day on average`}>
         <DailyChart daily={data.daily} />
       </Panel>
 
-      <MediaPanel media={data.media} days={data.days} />
-
-      <div className="grid gap-5 xl:grid-cols-[3fr_2fr]">
+      <div className="grid items-start gap-5 xl:grid-cols-[3fr_2fr]">
         <Panel title="Usage by model" description={`Last ${data.days} days`}>
           {data.byModel.length ? (
             <ShareTable
@@ -111,11 +194,11 @@ export function OverviewTab({ data, days, onDays, onOpenLimits }: { data: AdminO
             ))}
           </ul>
         ) : (
-          <Empty text="Set a daily or monthly cap for all models, a provider or a single model." />
+          <p className="px-4 py-3 text-sm text-muted-foreground">Set a daily or monthly cap for all models, a provider or a single model.</p>
         )}
       </Panel>
 
-      <Panel title="Recent model calls" description="The latest 25 calls, newest first">
+      <Panel title="Recent model calls" description="The latest calls, newest first">
         {data.recent.length ? (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
@@ -130,7 +213,7 @@ export function OverviewTab({ data, days, onDays, onOpenLimits }: { data: AdminO
                 </tr>
               </thead>
               <tbody>
-                {data.recent.map((r) => (
+                {recent.rows.map((r) => (
                   <tr key={r.id} className="border-b last:border-0 hover:bg-muted/40">
                     <td className="px-4 py-2 whitespace-nowrap text-muted-foreground" title={new Date(r.at).toLocaleString()}>
                       {timeAgo(r.at)}
@@ -147,13 +230,31 @@ export function OverviewTab({ data, days, onDays, onOpenLimits }: { data: AdminO
                 ))}
               </tbody>
             </table>
+            {recent.footer}
           </div>
         ) : (
           <Empty text="No model calls yet." />
         )}
       </Panel>
-    </div>
+    </>
   );
+}
+
+const FEW = 8;
+/** The first few rows, and a "Show all" button when there are more. */
+function useFew<T>(rows: T[]) {
+  const [all, setAll] = useState(false);
+  const more = rows.length > FEW;
+  return {
+    rows: all || !more ? rows : rows.slice(0, FEW),
+    footer: more ? (
+      <div className="border-t px-4 py-1.5 text-center">
+        <Button variant="ghost" size="sm" aria-expanded={all} onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${rows.length}`} <ChevronDown className={cn("transition-transform", all && "rotate-180")} />
+        </Button>
+      </div>
+    ) : null,
+  };
 }
 
 function Empty({ text }: { text: string }) {
@@ -336,49 +437,87 @@ function DailyChart({ daily }: { daily: AdminOverview["daily"] }) {
   );
 }
 
-// ───────────────────────── image & video (Kie.ai) ─────────────────────────
+// ───────────────────────── pictures & videos (kie.ai) ─────────────────────────
 
 const fmtCredits = (n: number) => n.toLocaleString("en", { maximumFractionDigits: 2 });
+const dollars = (credits: number) => `$${usd(credits).toFixed(2)}`;
+const KIND_LABEL: Record<MediaUsageKind, string> = { image: "Image", video: "Video", audio: "Voice" };
+const daysText = (n: number) => (n === 1 ? "day" : `${n} days`);
 
-/** Image / video generations on Kie.ai: the live credit balance, what was generated and what it cost in credits. */
-function MediaPanel({ media, days }: { media: AdminOverview["media"]; days: number }) {
-  const total = media.byModel.reduce((s, m) => s + m.generations, 0) || 1;
+/** Under the balance: how long it lasts at the recent rate (amber when low or under a week). */
+function balanceHint(media: AdminOverview["media"], low: boolean): { hint: string; title?: string; warn: boolean } {
+  if (media.credits == null) return { hint: media.creditsError ?? "can't be read right now", warn: true };
+  const r = media.runway;
+  const title = `${fmtCredits(r.perDay)} credits a day over the last ${daysText(r.basisDays)}`;
+  if (r.days == null) return { hint: low ? "running low" : `nothing spent in the last ${daysText(r.basisDays)}`, warn: low };
+  const d = Math.floor(r.days);
+  const left = r.days < 1 ? "less than a day left" : r.days >= 365 ? "over a year left" : `about ${d} ${d === 1 ? "day" : "days"} left`;
+  return { hint: low ? `running low · ${left}` : `${left} · ${Math.round(r.perDay).toLocaleString("en")} a day`, title, warn: low || r.days < 7 };
+}
+
+/** Pictures & videos: a low-balance warning, spend by feature and by model, problems, and the latest generations. */
+function MediaView({ media, credits, days, onOpenLimits }: { media: AdminOverview["media"]; credits: AdminOverview["credits"]; days: number; onOpenLimits: () => void }) {
   return (
-    <Panel title="Image & video · Kie.ai" description="Every image and video generation, and the credits Kie.ai charged for it. The balance is read live from Kie.ai.">
-      <div className="grid grid-cols-2 gap-px border-b bg-border lg:grid-cols-4">
-        <MiniStat
-          label="Credit balance"
-          value={media.credits == null ? "Unavailable" : fmtCredits(media.credits)}
-          hint={media.credits == null ? media.creditsError : "live from Kie.ai"}
-          tone={media.credits == null ? "warn" : undefined}
-        />
-        <MiniStat label="Generations today" value={fmtExact(media.today.generations)} hint={`${fmtExact(media.today.succeeded)} made · ${fmtExact(media.today.failed)} failed`} />
-        <MiniStat label="Generations this month" value={fmtExact(media.month.generations)} hint={`${fmtExact(media.month.succeeded)} made · ${fmtExact(media.month.failed)} failed`} />
-        <MiniStat label="Credits used this month" value={fmtCredits(media.month.credits)} hint={`${fmtCredits(media.range.credits)} in the last ${days} days`} />
+    <>
+      {credits.low && media.credits != null && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-sm">
+          <AlertTriangle className="size-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
+          <span className="min-w-0 flex-1">
+            Credits are running low: {fmtCredits(media.credits)} left, below your warning level of {fmtCredits(credits.limits.lowBalance ?? 0)}. Top up on kie.ai.
+          </span>
+          <Button variant="ghost" size="sm" onClick={onOpenLimits}>
+            Warning level <ArrowRight />
+          </Button>
+        </div>
+      )}
+      <div className="grid items-start gap-5 xl:grid-cols-[2fr_3fr]">
+        <FeaturePanel media={media} days={days} />
+        <MediaModelsPanel media={media} days={days} />
       </div>
+      <ProblemsPanel media={media} days={days} />
+      <MediaRecentPanel media={media} />
+    </>
+  );
+}
+
+/** What each kie.ai model made over the range, and what it cost. */
+function MediaModelsPanel({ media, days }: { media: AdminOverview["media"]; days: number }) {
+  const total = media.byModel.reduce((s, m) => s + m.credits, 0);
+  return (
+    <Panel title="Usage by model · kie.ai" description={`Last ${days} days · ${fmtExact(media.range.succeeded)} made, ${fmtExact(media.range.failed)} failed`}>
       {media.byModel.length ? (
-        <ul className="flex flex-col border-b">
+        <ul className="flex flex-col">
           {media.byModel.map((m) => (
             <li key={`${m.kind}:${m.model}`} className="flex flex-col gap-1.5 border-b px-4 py-2.5 last:border-0">
               <div className="flex items-baseline justify-between gap-3 text-sm">
                 <span className="min-w-0 truncate">
                   <span className="font-medium">{m.name ?? m.model}</span>
-                  <span className="ml-1.5 text-xs text-muted-foreground">{m.kind === "image" ? "Image" : "Video"}</span>
+                  <span className="ml-1.5 text-xs text-muted-foreground">{KIND_LABEL[m.kind]}</span>
                 </span>
                 <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                  <span className="font-medium text-foreground">{fmtExact(m.generations)}</span> {m.generations === 1 ? "generation" : "generations"} · {fmtExact(m.failed)} failed · {fmtCredits(m.credits)} credits
+                  <span className="font-medium text-foreground">{fmtCredits(m.credits)}</span> credits · {fmtExact(m.succeeded)} made
+                  {m.failed > 0 ? ` · ${fmtExact(m.failed)} failed` : ""}
                 </span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-muted">
-                <div className="h-full rounded-full bg-primary/80" style={{ width: `${Math.max(1, (m.generations / total) * 100)}%` }} />
+                <div className="h-full rounded-full bg-primary/80" style={{ width: `${total > 0 ? Math.max(1, (m.credits / total) * 100) : 0}%` }} />
               </div>
             </li>
           ))}
         </ul>
       ) : (
-        <p className="border-b px-4 py-6 text-center text-sm text-muted-foreground">No images or videos generated in the last {days} days.</p>
+        <Empty text={`Nothing made in the last ${days} days.`} />
       )}
-      {media.recent.length > 0 && (
+    </Panel>
+  );
+}
+
+/** The latest kie.ai generations, newest first. */
+function MediaRecentPanel({ media }: { media: AdminOverview["media"] }) {
+  const recent = useFew(media.recent);
+  return (
+    <Panel title="Recent pictures, videos & voices" description="The latest generations, newest first">
+      {media.recent.length ? (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -391,46 +530,41 @@ function MediaPanel({ media, days }: { media: AdminOverview["media"]; days: numb
               </tr>
             </thead>
             <tbody>
-              {media.recent.map((r) => (
+              {recent.rows.map((r) => (
                 <tr key={r.id} className="border-b last:border-0 hover:bg-muted/40">
                   <td className="px-4 py-2 whitespace-nowrap text-muted-foreground" title={new Date(r.at).toLocaleString()}>
                     {timeAgo(r.at)}
                   </td>
                   <td className="max-w-56 truncate px-4 py-2">
-                    <span className="text-muted-foreground">{r.kind === "image" ? "Image" : "Video"} · </span>
+                    <span className="text-muted-foreground">{KIND_LABEL[r.kind]} · </span>
                     {r.model}
                   </td>
                   <td className="px-4 py-2">
-                    <MediaStatus status={r.status} error={r.error} seconds={r.seconds} />
+                    <MediaStatus status={r.status} refused={r.refused} error={r.error} seconds={r.seconds} />
                   </td>
-                  <td className="px-4 py-2 text-right whitespace-nowrap tabular-nums">{Math.round(r.elapsedMs / 1000)} s</td>
+                  <td className="px-4 py-2 text-right whitespace-nowrap tabular-nums">{r.elapsedMs > 0 ? `${Math.round(r.elapsedMs / 1000)} s` : <span className="text-muted-foreground" title="Not recorded">–</span>}</td>
                   <td className="px-4 py-2 text-right tabular-nums">{fmtCredits(r.credits)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {recent.footer}
         </div>
+      ) : (
+        <Empty text="Nothing made yet." />
       )}
     </Panel>
   );
 }
 
-function MiniStat({ label, value, hint, tone }: { label: string; value: string; hint?: string; tone?: "warn" }) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5 bg-card px-4 py-3">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className={cn("text-lg font-semibold tabular-nums", tone === "warn" && "text-amber-600 dark:text-amber-400")}>{value}</span>
-      {hint && (
-        <span className="truncate text-xs text-muted-foreground" title={hint}>
-          {hint}
-        </span>
-      )}
-    </div>
-  );
-}
-
-/** success / failed / stopped: always an icon and a word, never color alone */
-function MediaStatus({ status, error, seconds }: { status: "success" | "failed" | "cancelled"; error: string | null; seconds: number | null }) {
+/** running / success / failed / refused / stopped: always an icon and a word, never color alone */
+function MediaStatus({ status, refused, error, seconds }: { status: MediaUsageStatus; refused: boolean; error: string | null; seconds: number | null }) {
+  if (status === "running")
+    return (
+      <span className="flex items-center gap-1 text-xs text-muted-foreground">
+        <Loader2 className="size-3.5 animate-spin" aria-hidden /> Running · estimate
+      </span>
+    );
   if (status === "success")
     return (
       <span className="flex items-center gap-1 text-xs text-emerald-600 dark:text-emerald-400">
@@ -445,7 +579,107 @@ function MediaStatus({ status, error, seconds }: { status: "success" | "failed" 
     );
   return (
     <span className="flex max-w-72 items-center gap-1 text-xs text-red-500" title={error ?? undefined}>
-      <OctagonX className="size-3.5 shrink-0" aria-hidden /> <span className="truncate">Failed{error ? `: ${error}` : ""}</span>
+      <OctagonX className="size-3.5 shrink-0" aria-hidden /> <span className="truncate">{refused ? "Refused" : "Failed"}{error ? `: ${error}` : ""}</span>
     </span>
+  );
+}
+
+const FEATURE: Record<MediaFeature, { label: string; help: string }> = {
+  slides: { label: "Slides", help: "Pictures and clips made for slides" },
+  characters: { label: "Characters", help: "Character and product pictures" },
+  pictures: { label: "AI pictures", help: "Pictures made in Image mode" },
+  videos: { label: "AI videos", help: "Shots, clips and voice-overs made in Video mode" },
+};
+
+/** What kie.ai credits went on, by feature, over the range. */
+function FeaturePanel({ media, days }: { media: AdminOverview["media"]; days: number }) {
+  const total = media.byFeature.reduce((s, f) => s + f.credits, 0);
+  return (
+    <Panel title="Spend by feature · kie.ai" description={`Last ${days} days · ${fmtCredits(total)} credits in all, about ${dollars(total)}`}>
+      <ul className="flex flex-col">
+        {media.byFeature.map((f) => {
+          const share = total > 0 ? f.credits / total : 0;
+          return (
+            <li key={f.feature} className="flex flex-col gap-1.5 border-b px-4 py-2.5 last:border-0">
+              <div className="flex items-baseline justify-between gap-3 text-sm">
+                <span className="font-medium">{FEATURE[f.feature].label}</span>
+                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                  <span className="font-medium text-foreground">{fmtCredits(f.credits)}</span> credits · {dollars(f.credits)} · {Math.round(share * 100)}%
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-3 text-xs text-muted-foreground">
+                <span className="min-w-0 truncate" title={FEATURE[f.feature].help}>
+                  {FEATURE[f.feature].help}
+                </span>
+                <span className="shrink-0 tabular-nums">
+                  {fmtExact(f.generations)} {f.generations === 1 ? "generation" : "generations"}
+                  {f.failed > 0 ? ` · ${fmtExact(f.failed)} failed` : ""}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-muted">
+                <div className="h-full rounded-full bg-primary/80" style={{ width: `${share > 0 ? Math.max(1, share * 100) : 0}%` }} />
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    </Panel>
+  );
+}
+
+/** Models whose requests were refused or failed over the range, the most problems first. */
+function ProblemsPanel({ media, days }: { media: AdminOverview["media"]; days: number }) {
+  return (
+    <Panel
+      title="Failed or refused · kie.ai"
+      description={`Last ${days} days · Refused: kie.ai didn't start it, so nothing was charged. Failed: it started but didn't finish.`}
+    >
+      {media.problems.length ? (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="border-b text-left text-xs whitespace-nowrap text-muted-foreground">
+                <th className="w-full px-4 py-2 font-normal">Model</th>
+                <th className="px-4 py-2 text-right font-normal">Requests</th>
+                <th className="px-4 py-2 text-right font-normal">Refused</th>
+                <th className="px-4 py-2 text-right font-normal">Failed</th>
+                <th className="px-4 py-2 text-right font-normal">Fail rate</th>
+              </tr>
+            </thead>
+            <tbody>
+              {media.problems.map((p) => {
+                const rate = (p.refused + p.failed) / Math.max(1, p.requests);
+                return (
+                  <Fragment key={`${p.kind}:${p.model}`}>
+                    <tr>
+                      <td className="max-w-48 px-4 pt-2">
+                        <div className="truncate font-medium">{p.name ?? p.model}</div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          {KIND_LABEL[p.kind]}
+                          {p.name ? ` · ${p.model}` : ""}
+                        </div>
+                      </td>
+                      <td className="px-4 pt-2 text-right align-top tabular-nums">{fmtExact(p.requests)}</td>
+                      <td className="px-4 pt-2 text-right align-top tabular-nums">{fmtExact(p.refused)}</td>
+                      <td className="px-4 pt-2 text-right align-top tabular-nums">{fmtExact(p.failed)}</td>
+                      <td className={cn("px-4 pt-2 text-right align-top tabular-nums", rate >= 0.2 && "font-medium text-red-500")}>{Math.round(rate * 100)}%</td>
+                    </tr>
+                    <tr className="border-b last:border-0">
+                      <td colSpan={5} className="max-w-0 px-4 pt-1 pb-2.5">
+                        <div className="truncate text-xs text-muted-foreground" title={p.lastError ?? undefined}>
+                          <span title={new Date(p.lastAt).toLocaleString()}>Latest, {timeAgo(p.lastAt)}:</span> <span className="text-foreground">{p.lastError ?? "no message"}</span>
+                        </div>
+                      </td>
+                    </tr>
+                  </Fragment>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <Empty text={`Nothing failed or was refused in the last ${days} days.`} />
+      )}
+    </Panel>
   );
 }

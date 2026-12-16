@@ -49,6 +49,10 @@ export interface VisionOptions<T> {
   purpose?: UsagePurpose;
   /** the agent looking (admin console · Agents): picks its model and labels its trace */
   agent?: AgentId;
+  /** room for the answer, thinking included (default 2000) */
+  maxTokens?: number;
+  /** ChatGPT: "high" to see small details (default "low") */
+  detail?: "low" | "high";
 }
 
 /** One validated answer about the images; a transient provider error is retried once. */
@@ -71,7 +75,16 @@ async function look<T>(o: VisionOptions<T>, target: VisionTarget): Promise<T> {
     const job = currentSignal();
     const signal = job ? AbortSignal.any([job, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS);
     try {
-      const text = await cloudVisionChat(target, { system: composeSystem(o.prompt.system, o.dynamic), text: o.text, images: o.images, schema, signal, purpose: o.purpose });
+      const text = await cloudVisionChat(target, {
+        system: composeSystem(o.prompt.system, o.dynamic),
+        text: o.text,
+        images: o.images,
+        schema,
+        signal,
+        purpose: o.purpose,
+        maxTokens: o.maxTokens,
+        detail: o.detail,
+      });
       const parsed = o.schema.safeParse(parseJsonLoose<unknown>(text));
       if (parsed.success) return parsed.data;
       last = new Error(`invalid review: ${parsed.error.issues[0]?.message ?? "schema mismatch"}`);

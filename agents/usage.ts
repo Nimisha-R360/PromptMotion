@@ -36,11 +36,17 @@ interface Price {
  * change. A dated snapshot (gpt-5-2025-08-07) uses its model's price.
  */
 const PRICES: Record<string, Price> = {
+  // checked 2026-12-14 (short-context rates: under 272K input tokens)
+  "gpt-5.5": { input: 5, cached: 0.5, output: 30 },
+  "gpt-5.4": { input: 2.5, cached: 0.25, output: 15 },
+  "gpt-5.4-mini": { input: 0.75, cached: 0.075, output: 4.5 },
+  "gpt-5.4-nano": { input: 0.2, cached: 0.02, output: 1.25 },
+  // retired by OpenAI, kept for the cost of past calls
   "gpt-5": { input: 1.25, cached: 0.125, output: 10 },
   "gpt-5-mini": { input: 0.25, cached: 0.025, output: 2 },
 };
-/** A model missing from the list is counted at gpt-5's price and marked as an estimate (never as free). */
-const FALLBACK: Price = PRICES["gpt-5"];
+/** A model missing from the list is counted at gpt-5.5's price and marked as an estimate (never as free). */
+const FALLBACK: Price = PRICES["gpt-5.5"];
 
 function priceOf(provider: string, model: string): { price: Price; priced: boolean } {
   if (provider === "local") return { price: { input: 0, cached: 0, output: 0 }, priced: true };

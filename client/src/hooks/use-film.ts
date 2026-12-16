@@ -46,8 +46,8 @@ export function useFilm(filmId: string, onKie: (s: KieStatus) => void) {
     filmsApi.get(filmId).then(setFilm, (e) => toast.error((e as Error).message));
   }, [filmId]);
 
-  // while anything is being made, look again every few seconds
-  const running = film?.items.some((i) => i.status === "running") ?? false;
+  // while anything is being made or checked, look again every few seconds
+  const running = film?.items.some((i) => i.status === "running" || i.check?.status === "running") ?? false;
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => void load(), 3000);
@@ -96,6 +96,11 @@ export function useFilm(filmId: string, onKie: (s: KieStatus) => void) {
       if (!targets.length) return false;
       try {
         const est = await filmsApi.estimate(filmId, kind, targets);
+        // a credit limit set by an admin stops it before anyone is asked to approve the cost
+        if (est.limit) {
+          toast.error(est.limit, { duration: 12_000 });
+          return false;
+        }
         const blocked = est.jobs.filter((j) => j.blocked);
         if (est.jobs.length === blocked.length) {
           toast.info(blocked[0]?.blocked ?? "Nothing to make.");

@@ -9,28 +9,41 @@ import { admitMedia } from "@agents/gateway";
 import { MediaSafetyError } from "@agents/subagents/critic/vision";
 import { preflight, reviewTake } from "@agents/subagents/critic";
 import { withUsage } from "@agents/usage";
+import { creditLimitReason } from "@/lib/admin/credits";
 import { createTask, download, KieError, kieCredits, taskInfo, uploadFile } from "@/lib/kie/client";
 import { speak } from "@/lib/voice/tts";
+import { checkItem } from "./check";
+import { GRAPHIC_MODEL, graphicItem } from "./graphic";
+import { PRACTICE_MODEL, practiceItem, practiceMode } from "./practice";
 import {
+  addRefused,
   addUsage,
+  checksRunning,
   chooseItem,
   chosenItem,
   filmDir,
   finalUsage,
   getFilm,
   getItem,
+  hasNewerVersion,
   insertItem,
+  noteCheck,
+  payerOf,
   runningItems,
+  saveCheck,
   updateItem,
+  usageFeature,
   type FilmItemRow,
 } from "./data";
-import { clipPrompt, frameChains, framePrompt, imagePrompt, lookPrompt, previousInPlace } from "./plan";
+import { clipPrompt, frameChains, framePrompt, imagePrompt, latinOnly, lookPrompt, previousInPlace } from "./plan";
 import { syncFilmSlidesQuietly } from "./project-link";
-import { imageRequest, videoRequest, voiceRequest } from "./requests";
+import { failedOnKie, imageRequest, videoRequest, voiceRequest } from "./requests";
 import {
   creditsLabel,
   estimateCredits,
   IMAGE_MODELS,
+  isGraphicShot,
+  isScreenShot,
   VIDEO_MODELS,
   type Film,
   type FilmItemKind,
@@ -40,8 +53,9 @@ import {
 /**
  * Making a film's pictures, clips and voices.
  *
- *  - Before anything paid starts, its cost is estimated and checked against the kie.ai balance (shared by the team):
- *    a step that doesn't fit is refused, nothing is spent.
+ *  - Before anything paid starts, its cost is estimated and checked against the credit limits an admin set (the
+ *    team's, the person's, the video's) and the kie.ai balance (shared by the team): a step that doesn't fit is
+ *    refused, nothing is spent.
  *  - Each item runs in the background: create the kie.ai task, ask for its state every few seconds, download the
  *    result, record what kie.ai says it cost. The browser just reloads the film to see progress.
  *  - A server restart doesn't lose a task: kie.ai keeps running it, and the next time the film is opened the app asks
@@ -49,9 +63,13 @@ import {
  *  - Pictures and clips go through the model gateway's admission (agents/gateway admitMedia: content safety on the
  *    prompt, the user's daily quota, a concurrency slot for the "film" service) before the task is created, and every
  *    result is checked by the critic (file, content safety, no garbled text) before it can be used.
+ *  - A film's storyboard pictures and videos are checked when they're made (check.ts). A picture with a problem is
+ *    made once more automatically (one picture's credits, within the credit limits), told what the corrected one must
+ *    show; a video with a problem is only reported: the person decides (a video costs much more).
  */
 
 const POLL = { image: 3_000, video: 8_000, voice: 2_000 };
+const ENGLISH_ONLY = "The app's free voice speaks English only. Choose ElevenLabs as the narrator to read this.";
 /** give up waiting after this long (kie.ai keeps the task; the item is marked failed) */
 const GIVE_UP = { image: 10 * 60_000, video: 30 * 60_000, voice: 5 * 60_000 };
 /** an uploaded picture stays on kie.ai's file host for 24 hours; it's uploaded again after this */
@@ -75,6 +93,8 @@ interface Job {
   kind: FilmItemKind;
   target: string;
   credits: number;
+  /** a graphic shot's picture or video: made here, free (lib/film/graphic.ts) */
+  graphic?: boolean;
   /** why it can't be made yet (nothing is started for it) */
   blocked?: string;
 }
@@ -94,9 +114,12 @@ export async function planStep(film: Film, kind: FilmItemKind, targets: string[]
     }
     const shot = plan.shots.find((s) => s.id === target);
     if (!shot) continue;
-    const job: Job = { kind, target, credits: estimateCredits(kind, film.settings, shot) };
+    // a shot showing one of the brand's app screens has no picture or video to make
+    if ((kind === "frame" || kind === "clip") && isScreenShot(shot)) continue;
+    const job: Job = { kind, target, credits: estimateCredits(kind, film.settings, shot), ...((kind === "frame" || kind === "clip") && isGraphicShot(shot) ? { graphic: true } : {}) };
     if (kind === "clip" && !(await chosenItem(film.id, "frame", shot.id))) job.blocked = "Make and choose its first frame first.";
     if (kind === "voice" && !shot.narration.trim()) job.blocked = "This shot has no narration.";
+    if (kind === "voice" && shot.narration.trim() && film.settings.voiceEngine === "local" && !latinOnly(shot.narration)) job.blocked = ENGLISH_ONLY;
     jobs.push(job);
   }
   return jobs;
@@ -115,10 +138,10 @@ async function checkBalance(credits: number): Promise<number> {
 }
 
 /**
- * Start making `kind` for `targets`. Returns what was started and its estimated cost. Nothing is started when the
- * balance is too low.
+ * Start making `kind` for `targets`, for `userId` (who pays: their credit limits apply). Returns what was started and
+ * its estimated cost. Nothing is started when a credit limit or the balance doesn't cover it.
  */
-export async function startStep(filmId: string, kind: FilmItemKind, targets: string[]): Promise<{ started: number; estimate: number; balance: number | null; skipped: { target: string; why: string }[] }> {
+export async function startStep(filmId: string, kind: FilmItemKind, targets: string[], userId: string | null): Promise<{ started: number; estimate: number; balance: number | null; skipped: { target: string; why: string }[] }> {
   const film = await getFilm(filmId);
   if (!film) throw new FilmError(404, "not_found", "Film not found");
   const jobs = await planStep(film, kind, targets);
@@ -126,10 +149,17 @@ export async function startStep(filmId: string, kind: FilmItemKind, targets: str
   const skipped = jobs.filter((j) => j.blocked || busy.has(j.target)).map((j) => ({ target: j.target, why: j.blocked ?? "Already being made." }));
   const go = jobs.filter((j) => !j.blocked && !busy.has(j.target));
   if (!go.length) return { started: 0, estimate: 0, balance: null, skipped };
-  const estimate = go.reduce((t, j) => t + j.credits, 0);
-  const paid = !(kind === "voice" && film.settings.voiceEngine === "local");
+  // the end-to-end test's practice mode: what kie.ai would make is made here as a free stand-in (lib/film/practice.ts);
+  // the app's own voice is real either way
+  const standIn = practiceMode() && !(kind === "voice" && film.settings.voiceEngine === "local");
+  const estimate = standIn ? 0 : go.reduce((t, j) => t + j.credits, 0);
+  // graphic shots are made here for free: a step of only those doesn't touch kie.ai or the credit limits
+  const paid = !standIn && !(kind === "voice" && film.settings.voiceEngine === "local") && go.some((j) => !j.graphic);
+  const overLimit = paid ? await creditLimitReason({ userId, filmId, estimate }) : null;
+  if (overLimit) throw new FilmError(402, "credit_limit", overLimit);
   // a required check that can't run (content safety without a vision model) stops the step before anything is spent
-  if (kind !== "voice") {
+  // (only for what kie.ai makes: graphic shots and practice stand-ins are made here)
+  if (paid && kind !== "voice") {
     try {
       await preflight(kind === "clip" ? "video" : "image", checksOf(kind));
     } catch (e) {
@@ -147,9 +177,9 @@ export async function startStep(filmId: string, kind: FilmItemKind, targets: str
         kind,
         target: j.target,
         status: "running",
-        source: paid ? "kie" : "local",
-        model: modelOf(kind, film.settings),
-        credits: j.credits,
+        source: paid && !j.graphic ? "kie" : "local",
+        model: j.graphic ? GRAPHIC_MODEL : standIn ? PRACTICE_MODEL : modelOf(kind, film.settings),
+        credits: standIn || j.graphic ? 0 : j.credits,
       }),
     );
   // in the background, a few at a time; a shot's frame waits for the frame of the shot before it in the same place
@@ -158,9 +188,9 @@ export async function startStep(filmId: string, kind: FilmItemKind, targets: str
     const byTarget = new Map(rows.map((r) => [r.target, r]));
     const chains = frameChains(film.plan, rows.map((r) => r.target)).map((ids) => ids.map((id) => byTarget.get(id)!).filter(Boolean));
     void runAll(chains.map((chain) => async () => {
-      for (const r of chain) await runItem(film, r);
+      for (const r of chain) await runItem(film, r, userId);
     }));
-  } else void runAll(rows.map((r) => () => runItem(film, r)));
+  } else void runAll(rows.map((r) => () => runItem(film, r, userId)));
   return { started: rows.length, estimate, balance, skipped };
 }
 
@@ -184,29 +214,120 @@ declare global {
 }
 const running = (globalThis.__pmFilmRunning ??= new Set());
 
-async function runItem(film: Film, row: FilmItemRow) {
+/**
+ * Make one item, then check it (a storyboard picture or video). `userId`: who started it (recorded with its cost); a
+ * task picked up again after a restart is already recorded.
+ */
+async function runItem(film: Film, row: FilmItemRow, userId: string | null = null) {
   if (running.has(row.id)) return;
   running.add(row.id);
   try {
-    if (row.task_id) return await finishTask(film.id, row, row.task_id);
-    if (row.kind === "voice" && row.source === "local") return await localVoice(film, row);
-    const req = await requestFor(film, row);
-    // pictures and clips: the gateway's admission (prompt safety, quota, a slot) before any credit is spent
-    const release = row.kind === "voice" ? () => {} : await withUsage({ userId: (await ownerOf(film.id)) ?? undefined, service: "film" }, () => admitMedia(row.kind === "clip" ? "video" : "image", req.prompt));
-    try {
-      const taskId = await createTask(req.model, req.input);
-      await updateItem(row.id, { task_id: taskId });
-      await setParams(row.id, req.prompt, req.model, req.input);
-      await addUsage({ filmId: film.id, itemId: row.id, step: row.kind, model: req.label, taskId, credits: Number(row.credits) });
-      await finishTask(film.id, { ...row, task_id: taskId }, taskId);
-    } finally {
-      release();
-    }
+    await makeItem(film, row, userId);
   } catch (e) {
     await updateItem(row.id, { status: "failed", error: message(e), credits: 0 });
   } finally {
     running.delete(row.id);
   }
+  await afterMade(film, row.id, userId);
+}
+
+async function makeItem(film: Film, row: FilmItemRow, userId: string | null) {
+  if (row.model === GRAPHIC_MODEL) return await graphicItem(film, row);
+  if (row.model === PRACTICE_MODEL) return await practiceItem(film, row);
+  if (row.task_id) return await finishTask(film.id, row, row.task_id);
+  if (row.kind === "voice" && row.source === "local") return await localVoice(film, row);
+  const req = await requestFor(film, row);
+  const usage = { filmId: film.id, itemId: row.id, step: row.kind, feature: usageFeature(film, row.kind), model: req.label, userId };
+  // pictures and clips: the gateway's admission (prompt safety, quota, a slot) before any credit is spent
+  const release =
+    row.kind === "voice" ? () => {} : await withUsage({ userId: (userId ?? (await ownerOf(film.id))) ?? undefined, service: "film" }, () => admitMedia(row.kind === "clip" ? "video" : "image", req.prompt));
+  try {
+    const taskId = await createTask(req.model, req.input).catch(async (e: unknown) => {
+      if (e instanceof KieError) await addRefused({ ...usage, error: e.message }).catch(() => undefined);
+      throw e;
+    });
+    await updateItem(row.id, { task_id: taskId });
+    await setParams(row.id, req.prompt, req.model, req.input);
+    await addUsage({ ...usage, taskId, credits: Number(row.credits) });
+    await finishTask(film.id, { ...row, task_id: taskId }, taskId);
+  } finally {
+    release();
+  }
+}
+
+// ───────────── the checker ─────────────
+
+declare global {
+  /** items this server process is checking (kept across dev-server reloads) */
+  var __pmFilmChecking: Set<string> | undefined;
+}
+const checking = (globalThis.__pmFilmChecking ??= new Set());
+
+/**
+ * A film's storyboard picture or video was made: the checker compares it with its shot. `auto`: right after it was
+ * made by a model, when a picture with a problem is made once more; a check the person asked for only reports.
+ */
+async function afterMade(film: Film, itemId: string, userId: string | null, auto = true) {
+  if (film.kind !== "film" || checking.has(itemId)) return;
+  checking.add(itemId);
+  try {
+    const row = await getItem(film.id, itemId);
+    if (!row || row.status !== "done" || (row.kind !== "frame" && row.kind !== "clip") || (auto && row.source !== "kie")) return;
+    const v = await checkItem(film, row);
+    // once: a picture made again because of a check isn't made a third time (based_on)
+    if (auto && v.status === "failed" && row.kind === "frame" && !row.based_on) {
+      await retryFrame(film, row, v.fix ?? v.issues.map((i) => i.note).join(" "), userId);
+    }
+  } catch (e) {
+    // the checker never breaks making things: the item is just not checked
+    await saveCheck(itemId, { status: "skipped", note: `The check couldn't run: ${(e as Error).message}`.slice(0, 300) }).catch(() => undefined);
+  } finally {
+    checking.delete(itemId);
+  }
+}
+
+/**
+ * A storyboard picture with a problem is made once more (one picture's credits), told what the corrected one must
+ * show. Not when a newer version already exists, or the credit limits or the kie.ai balance don't allow it (the
+ * reason is shown with the problem). It runs in place, so the next shot in the same place continues from it.
+ */
+async function retryFrame(film: Film, row: FilmItemRow, fix: string, userId: string | null) {
+  if (await hasNewerVersion(row)) return;
+  const credits = estimateCredits("frame", film.settings);
+  const payer = userId ?? (await payerOf(row.id));
+  const why =
+    (await creditLimitReason({ userId: payer, filmId: film.id, estimate: credits })) ??
+    (await kieCredits().then(
+      (balance) => (balance < credits ? "the kie.ai balance is too low." : null),
+      () => "the kie.ai balance couldn't be checked.",
+    ));
+  if (why) return void (await noteCheck(row.id, `Not made again automatically: ${why}`));
+  await noteCheck(row.id, `Made again automatically (${creditsLabel(credits)}).`);
+  const again = await insertItem({
+    filmId: film.id,
+    kind: "frame",
+    target: row.target,
+    status: "running",
+    source: "kie",
+    model: modelOf("frame", film.settings),
+    credits,
+    basedOn: row.id,
+    feedback: fix.slice(0, 400),
+  });
+  await runItem(film, again, payer);
+}
+
+/** the person asked to check a storyboard picture or video (one made before the checker, or one that wasn't checked) */
+export async function startCheck(filmId: string, itemId: string): Promise<boolean> {
+  const film = await getFilm(filmId);
+  const row = await getItem(filmId, itemId);
+  if (!film || film.kind !== "film" || !row || row.status !== "done" || (row.kind !== "frame" && row.kind !== "clip") || checking.has(itemId)) return false;
+  // a graphic shot's words are drawn by the app exactly as planned: the checker would only report them as text
+  if (row.model === GRAPHIC_MODEL) return false;
+  // shown as "Checking…" straight away
+  await saveCheck(itemId, { status: "running" });
+  void afterMade(film, itemId, null, false);
+  return true;
 }
 
 // refusals from the gateway (unsafe prompt, quota reached) are shown as they are
@@ -298,7 +419,8 @@ async function requestFor(film: Film, row: FilmItemRow): Promise<{ model: string
     const prev = previousInPlace(plan, shot.id);
     const prevFrame = prev ? await chosenItem(film.id, "frame", prev.id) : null;
     if (prevFrame) refs.push(await remoteUrl(film.id, prevFrame.id));
-    const prompt = framePrompt(film.style, film.aspect, shot, plan.characters, refIds, !!prevFrame);
+    // made again because the checker found a problem: what the corrected picture must show
+    const prompt = `${framePrompt(film.style, film.aspect, shot, plan.characters, refIds, !!prevFrame)}${row.feedback ? ` Important: ${row.feedback}` : ""}`;
     return { ...imageRequest(s.imageModel, prompt, refs, film.aspect), label: IMAGE_MODELS[s.imageModel].label, prompt };
   }
   if (row.kind === "clip") {
@@ -342,13 +464,13 @@ async function finishTask(filmId: string, row: FilmItemRow, taskId: string) {
       continue;
     }
     if (info.state === "fail") {
-      await finalUsage(taskId, info.credits);
-      await updateItem(row.id, { status: "failed", error: `The model couldn't make it: ${info.error}`.slice(0, 400), credits: info.credits });
+      await finalUsage(taskId, info.credits, false, info.error ?? undefined);
+      await updateItem(row.id, { status: "failed", error: failedOnKie(row, info.error, info.credits).slice(0, 400), credits: info.credits });
       return;
     }
     if (info.state === "success") {
       // charged either way: recorded before the download
-      await finalUsage(taskId, info.credits);
+      await finalUsage(taskId, info.credits, true);
       try {
         const url = info.urls[0];
         if (!url) throw new FilmError(502, "no_result", "kie.ai finished but returned no file.");
@@ -375,6 +497,8 @@ async function finishTask(filmId: string, row: FilmItemRow, taskId: string) {
       return;
     }
     if (Date.now() - started > GIVE_UP[k]) {
+      // it may still be charged: the estimate stays on the record
+      await finalUsage(taskId, Number(row.credits), false, "kie.ai took too long (the estimate is counted)");
       await updateItem(row.id, { status: "failed", error: "kie.ai took too long. It may still finish and be charged; check kie.ai/logs." });
       return;
     }
@@ -386,6 +510,7 @@ async function finishTask(filmId: string, row: FilmItemRow, taskId: string) {
 async function localVoice(film: Film, row: FilmItemRow) {
   const shot = film.plan?.shots.find((s) => s.id === row.target);
   if (!shot?.narration.trim()) throw new FilmError(409, "no_narration", "This shot has no narration.");
+  if (!latinOnly(shot.narration)) throw new FilmError(409, "english_only", ENGLISH_ONLY);
   const speech = await speak(shot.narration, film.settings.voice);
   const file = path.join(filmDir(film.id), `voice-${row.id}.mp3`);
   await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -423,4 +548,6 @@ export async function resumeFilm(filmId: string) {
     else if (row.source === "local" && Date.now() - Date.parse(row.created_at) < 10 * 60_000) void runItem(film, row);
     else if (Date.now() - Date.parse(row.created_at) > 2 * 60_000) await updateItem(row.id, { status: "failed", error: "Stopped when the server restarted (nothing was charged). Make it again.", credits: 0 });
   }
+  // checks cut off by a restart are done again (only reported: nothing is made again automatically this late)
+  for (const row of await checksRunning(filmId)) if (!running.has(row.id)) void afterMade(film, row.id, null, false);
 }
