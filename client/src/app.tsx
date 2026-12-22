@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { ThemeProvider } from "next-themes";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
@@ -18,6 +18,8 @@ import { ROUTES, signOut, useSession } from "@/lib/auth";
 import { startAi, type AiChoices } from "@/lib/films-api";
 import type { StartOptions } from "@backend/lib/start-options";
 import type { FilmKind } from "@backend/lib/film/types";
+// 3D Studio: loaded only when opened (three.js, its React renderer and the physics engine are large)
+const Studio3dPage = lazy(() => import("@/components/studio3d/studio3d-page"));
 
 /**
  * Routes (URL path, named after the nav):
@@ -25,7 +27,7 @@ import type { FilmKind } from "@backend/lib/film/types";
  *                /trash → the Bin (deleted videos, kept 30 days), /characters → the user's reusable
  *                characters, /characters/new → create a character (themes + prompt), /project → the video studio
  *                (?p=<id> opens a project), /films?f=<id> → one AI picture set or AI video, in its chat (without an
- *                id: home); #/login and #/signup go home
+ *                id: home), /3d → 3D Studio (?d=<id> opens a 3D design); #/login and #/signup go home
  *   signed out — #/login, #/signup → the auth page; the protected pages above (not /) → #/login;
  *                anything else → the landing page (/landing)
  *                /admin → the admin console (model usage, token limits, models, API keys; its own admin sign-in)
@@ -47,6 +49,7 @@ const PATHS: Record<View, string> = {
   newCharacter: "/characters/new",
   studio: "/project",
   films: "/films",
+  studio3d: "/3d",
   admin: "/admin",
 };
 const LEGACY_HASH: Record<string, View> = { videos: "videos", library: "library", bin: "bin", studio: "studio", films: "films" };
@@ -55,6 +58,8 @@ const pathRoute = () => window.location.pathname.replace(/\/+$/, "") || "/";
 const pathView = (): View | null => (Object.keys(PATHS) as View[]).find((v) => PATHS[v] === pathRoute()) ?? null;
 /** the AI picture set or AI video open on /films (?f=<id>) */
 const readFilmId = () => new URLSearchParams(window.location.search).get("f");
+/** the 3D design open on /3d (?d=<id>); without one, 3D Studio lists the designs */
+const readDesignId = () => new URLSearchParams(window.location.search).get("d");
 const readView = (): View => {
   const v = pathView() ?? "home";
   return v === "films" && !readFilmId() ? "home" : v;
@@ -126,7 +131,14 @@ export function App() {
   /** go to a page; the studio can open a project (?p=<id>) and films an AI picture set or AI video (?f=<id>), other pages drop it */
   const go = (v: View, projectId?: string) => {
     setFocusAt(undefined);
-    const search = v === "studio" && projectId ? `?p=${encodeURIComponent(projectId)}` : v === "films" && projectId ? `?f=${encodeURIComponent(projectId)}` : "";
+    const search =
+      v === "studio" && projectId
+        ? `?p=${encodeURIComponent(projectId)}`
+        : v === "films" && projectId
+          ? `?f=${encodeURIComponent(projectId)}`
+          : v === "studio3d" && projectId
+            ? `?d=${encodeURIComponent(projectId)}`
+            : "";
     const url = `${PATHS[v]}${search}`;
     if (url !== window.location.pathname + window.location.search + window.location.hash) setUrl(url);
     setNav({ view: v, at: session?.signedInAt ?? null });
@@ -212,6 +224,7 @@ export function App() {
               onOpenVideos: () => go("videos"),
               onOpenBin: () => go("bin"),
               onOpenCharacters: () => go("characters"),
+              onOpen3d: () => go("studio3d"),
             }}
           >
             {filmId ? (
@@ -223,6 +236,10 @@ export function App() {
                   go("home");
                 }}
               />
+            ) : view === "studio3d" ? (
+              <Suspense fallback={<p className="p-6 text-sm text-muted-foreground">Loading 3D Studio…</p>}>
+                <Studio3dPage designId={readDesignId()} onOpen={(id) => go("studio3d", id)} onBack={() => go("studio3d")} />
+              </Suspense>
             ) : view === "bin" ? (
               <BinPage key="bin" onOpenProject={(id) => go("studio", id)} />
             ) : view === "characters" ? (

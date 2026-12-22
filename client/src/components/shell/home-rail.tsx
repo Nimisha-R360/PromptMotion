@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTheme } from "next-themes";
 import {
   ArrowRight,
+  Box,
   Clapperboard,
   Film,
   House,
@@ -44,6 +45,8 @@ export interface HomeRailActions {
   onOpenCharacters?: () => void;
   /** a new AI picture or AI video; when given, "New" first asks which of the three to make (slides, image, video) */
   onNewAi?: (kind: FilmKind) => void;
+  /** open 3D Studio (its own tab: 3D designs built with the 3D agent); without it the rail has no 3D Studio button */
+  onOpen3d?: () => void;
 }
 
 type HomePanel = "library";
@@ -75,7 +78,7 @@ export function HomeRail({
   onSignOut,
 }: {
   /** the page the rail sits beside: Home, Videos, Library, an open AI picture set or AI video (part of Home), or the Studio's start screen */
-  page: "home" | "videos" | "library" | "studio" | "bin" | "characters" | "films";
+  page: "home" | "videos" | "library" | "studio" | "bin" | "characters" | "films" | "studio3d";
   session: Session;
   actions: HomeRailActions;
   onHome: () => void;
@@ -161,6 +164,18 @@ export function HomeRail({
           <Clapperboard className={cn("size-5", page === "studio" && !panel && "text-primary")} />
           Studio
         </button>
+        {actions.onOpen3d && (
+          <button
+            type="button"
+            onClick={() => (page === "studio3d" ? setPanel(null) : actions.onOpen3d?.())}
+            aria-current={page === "studio3d" && !panel ? "page" : undefined}
+            className={cn(RAIL_BUTTON, page === "studio3d" && !panel && "bg-accent font-medium text-foreground")}
+            title="Open 3D Studio"
+          >
+            <Box className={cn("size-5", page === "studio3d" && !panel && "text-primary")} />
+            3D Studio
+          </button>
+        )}
 
         <div className="mt-auto flex flex-col items-center gap-2">
           <button type="button" onClick={startNew} className={RAIL_BUTTON} title="New: slides, an image or a video">

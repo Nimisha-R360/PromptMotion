@@ -1,0 +1,1 @@
+{"name":"blunt-prototype","private":true,"type":"module","dependencies":{"@sparkjsdev/spark":"^2.4.0","playwright-core":"^1.66.1","three":"^0.188.0"}}

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style>
+<script type="importmap">
+{ "imports": {
+  "three": "/node_modules/three/build/three.module.js",
+  "three/addons/": "/node_modules/three/examples/jsm/",
+  "@sparkjsdev/spark": "/node_modules/@sparkjsdev/spark/dist/spark.module.js"
+} }
+</script>
+</head>
+<body>
+<script type="module">
+import * as THREE from "three";
+import { SparkRenderer, SplatMesh } from "@sparkjsdev/spark";
+
+const q = new URLSearchParams(location.search);
+const W = +q.get("w"), H = +q.get("h");
+const cfg = JSON.parse(q.get("cfg"));
+
+const renderer = new THREE.WebGLRenderer({ antialias: false, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+// Backdrop: the source photo behind the splats, so small disocclusion holes
+// show matching photo pixels instead of black.
+scene.background = cfg.backdrop
+  ? await new THREE.TextureLoader().loadAsync(cfg.backdrop).then((t) => ((t.colorSpace = THREE.SRGBColorSpace), t))
+  : new THREE.Color(0x000000);
+const spark = new SparkRenderer({ renderer, enableLod: false });
+scene.add(spark);
+
+// Same vertical FOV as the source photo (from BLUNT's focal length).
+const camera = new THREE.PerspectiveCamera(cfg.fovY, W / H, 0.01, 1000);
+
+// BLUNT writes OpenCV axes (x right, y down, z forward); three.js is y up, -z forward.
+const splat = new SplatMesh({ url: cfg.ply });
+splat.quaternion.set(1, 0, 0, 0); // 180 deg about X
+scene.add(splat);
+
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = (t) => t * t * (3 - 2 * t); // smoothstep
+
+function placeCamera(t) {
+  const e = ease(t);
+  const [x0, y0, z0] = cfg.start;
+  camera.position.set(
+    x0 + lerp(0, cfg.drift, e),            // slight sideways drift, none on frame 0
+    y0,
+    z0 - lerp(0, cfg.push, e),             // slow push-in
+  );
+  // Keep looking at a fixed point in the scene so the drift shows as parallax.
+  camera.lookAt(cfg.lookAt[0], cfg.lookAt[1], cfg.lookAt[2]);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Render one frame and wait until Spark's background sort for this view is done.
+window.renderFrame = async (t) => {
+  placeCamera(t);
+  const t0 = performance.now();
+  let i = 0;
+  for (; i < 200; i++) {
+    renderer.render(scene, camera);
+    await sleep(i < 2 ? 30 : 15);
+    if (i >= 2 && !spark.sorting && !spark.sortDirty) break;
+  }
+  renderer.render(scene, camera);
+  if (window.DEBUG) console.log(`t=${t.toFixed(3)} passes=${i + 1} ${(performance.now() - t0).toFixed(0)}ms`);
+  return renderer.domElement.toDataURL("image/png");
+};
+
+await splat.initialized;
+window.ready = true;
+</script>
+</body>
+</html>

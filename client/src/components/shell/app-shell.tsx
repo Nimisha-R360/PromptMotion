@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTheme } from "next-themes";
-import { Clapperboard, Film, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, ShieldCheck, Sun, Trash2, UsersRound, type LucideIcon } from "lucide-react";
+import { Box, Clapperboard, Film, House, LayoutGrid, LogOut, Menu, Moon, MoreVertical, ShieldCheck, Sun, Trash2, UsersRound, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { HomeRail, type HomeRailActions } from "./home-rail";
 
 /** films: one AI picture set or AI video, open (it belongs to Home: AI work is listed on Home and the Videos page) */
-export type ShellPage = "home" | "videos" | "library" | "studio" | "bin" | "characters" | "films";
+export type ShellPage = "home" | "videos" | "library" | "studio" | "bin" | "characters" | "films" | "studio3d";
 
 const NAV: { id: ShellPage; label: string; icon: LucideIcon; hint: string }[] = [
   { id: "home", label: "Home", icon: House, hint: "Overview" },
@@ -17,6 +17,7 @@ const NAV: { id: ShellPage; label: string; icon: LucideIcon; hint: string }[] = 
   { id: "library", label: "Library", icon: LayoutGrid, hint: "Components, code & previews" },
   { id: "characters", label: "Characters", icon: UsersRound, hint: "Reusable characters for your videos" },
   { id: "studio", label: "Video studio", icon: Clapperboard, hint: "Create with the AI director" },
+  { id: "studio3d", label: "3D Studio", icon: Box, hint: "Build 3D scenes with the 3D agent" },
   { id: "bin", label: "Bin", icon: Trash2, hint: "Deleted videos (kept 30 days)" },
 ];
 
