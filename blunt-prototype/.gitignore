@@ -1,0 +1,9 @@
+# Demo-only artifacts: keep out of git
+blunt/
+.venv/
+node_modules/
+.hf-cache/
+work/
+frames/
+*.ply
+*.mp4
