@@ -234,7 +234,15 @@ export function PreviewPanel({
             </Button>
             {(() => {
               const vs = voiceState(slide.spec, project.voiceover);
-              const label = !project.voiceover.on ? "off" : vs === "ready" ? `${slide.spec.voice!.duration.toFixed(0)}s` : vs === "stale" ? "out of date" : "not recorded";
+              const label = !project.voiceover.on
+                ? "off"
+                : vs === "ready"
+                  ? `${slide.spec.voice!.duration.toFixed(0)}s`
+                  : vs === "fallback"
+                    ? `${slide.spec.voice!.duration.toFixed(0)}s · free voice`
+                    : vs === "stale"
+                      ? "out of date"
+                      : "not recorded";
               return (
                 <Button size="sm" variant="outline" className={cn("h-8 bg-background/60 text-xs", project.voiceover.on && vs !== "ready" && "border-amber-500/50")} onClick={() => onOpenPanel("voice")} title="Voiceover and captions">
                   <Mic /> Voiceover <span className="text-muted-foreground">{label}</span>

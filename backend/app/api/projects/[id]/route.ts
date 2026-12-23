@@ -7,7 +7,7 @@ import { denyProjectView, withViewCookie } from "@/lib/signed";
 import { getProject, moveProjectToBin, setMediaModels, setOutputMode, setVoiceover, updateProject } from "@/lib/data/projects";
 import { isMediaModelEnabled } from "@/lib/admin/catalog";
 import { cancelJob } from "@/lib/jobs";
-import { VOICE_IDS } from "@/lib/voice/voices";
+import { ELEVEN_VOICE_IDS, VOICE_ENGINES, VOICE_IDS } from "@/lib/voice/voices";
 import { warmUp as warmUpVoice } from "@/lib/voice/tts";
 import { THEME_IDS } from "@/runtime/themes";
 import { MOODS, OUTPUT_MODES } from "@/lib/types";
@@ -29,9 +29,15 @@ const PatchBody = z.object({
   title: z.string().trim().min(1).max(120).optional(),
   theme: z.enum(THEME_IDS as [string, ...string[]]).optional(),
   mood: z.enum(MOODS as [string, ...string[]]).optional(),
-  /** voiceover settings (merged): on/off, voice, speed, captions */
+  /** voiceover settings (merged): on/off, ElevenLabs or the free voice, voice, speed, captions */
   voiceover: z
-    .object({ on: z.boolean(), voice: z.enum(VOICE_IDS), speed: z.number().min(0.8).max(1.2), captions: z.boolean() })
+    .object({
+      on: z.boolean(),
+      engine: z.enum(VOICE_ENGINES),
+      voice: z.enum([...VOICE_IDS, ...ELEVEN_VOICE_IDS]),
+      speed: z.number().min(0.8).max(1.2),
+      captions: z.boolean(),
+    })
     .partial()
     .optional(),
   /** what each slide is made of: animated slides only, or a generated image / video per slide (chat selector) */
@@ -64,8 +70,8 @@ export async function PATCH(req: Request, { params }: Ctx) {
   await updateProject(id, rest as Parameters<typeof updateProject>[1]);
   if (voiceover) {
     const next = await setVoiceover(id, voiceover);
-    // load the voice model now, so the first recording doesn't wait for it
-    if (next.on) warmUpVoice();
+    // load the free voice's model now, so the first recording doesn't wait for it (ElevenLabs needs nothing loaded)
+    if (next.on && next.engine === "local") warmUpVoice();
   }
   return NextResponse.json(await getProject(id));
 }

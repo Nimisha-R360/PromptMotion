@@ -161,7 +161,7 @@ test("the director evaluation: a graphic counts as words on screen, and its numb
     plan: normalizePlan({
       shots: [
         { id: "s1", seconds: 4, action: "The price drops.", narration: "Vouchers now ₹499 with PointsPlus.", graphic },
-        { id: "s2", seconds: 4, action: "Points count up.", narration: "Earn more.", graphic: { kind: "counter", words: "points", from: "1,000", to: "2,000", sub: "" } },
+        { id: "s2", seconds: 4, action: "Points count up.", narration: "Watch your points grow fast.", graphic: { kind: "counter", words: "points", from: "1,000", to: "2,000", sub: "" } },
         { id: "s3", seconds: 4, action: "Home screen.", narration: "See it in the app.", screen: "scr-home", onScreen: "Your points" },
       ],
       endCard: "Download now",
@@ -219,9 +219,9 @@ test("the director evaluation: an ad needs a voice-over on every shot, and an of
     voiceSwitched: false,
   });
   const fails = (narration: string, note: string) => gradeDirector(c, answer(narration, note)).filter((x) => !x.ok).map((x) => x.check);
-  assert.deepEqual(fails("Watch them grow.", "T&C apply"), []);
+  assert.deepEqual(fails("Watch your points grow with every single purchase.", "T&C apply"), []);
   assert.deepEqual(fails("", "T&C apply"), ["a voice-over on every shot"]);
-  assert.deepEqual(fails("Watch them grow.", ""), ["has the small print"]);
+  assert.deepEqual(fails("Watch your points grow with every single purchase.", ""), ["has the small print"]);
 });
 
 test("every shot lasts as long as its voice-over, never above the longest shot", () => {

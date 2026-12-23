@@ -3,7 +3,7 @@ import { denyFilm } from "@/lib/access";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { apiError } from "@/lib/api";
-import { chooseItem, deleteItem, getFilm, getItem, ignoreCheck } from "@/lib/film/data";
+import { chooseItem, deleteItem, getFilm, getItem, ignoreCheck, ignoreReady } from "@/lib/film/data";
 import { startCheck } from "@/lib/film/generate";
 import { syncFilmSlides } from "@/lib/film/project-link";
 
@@ -31,6 +31,8 @@ const Patch = z.union([
   z.object({ chosen: z.literal(true) }),
   // the checker's warning is wrong: stop showing it as a problem
   z.object({ ignoreCheck: z.literal(true) }),
+  // the warning before this shot's video is wrong: stop showing it
+  z.object({ ignoreReady: z.literal(true) }),
   // check this storyboard picture / video now (the vision model, no kie.ai credits)
   z.object({ check: z.literal(true) }),
 ]);
@@ -42,12 +44,14 @@ export async function PATCH(req: Request, { params }: Ctx) {
   const access = await denyFilm(req, id);
   if (access instanceof Response) return access;
   const body = Patch.safeParse(await req.json().catch(() => null));
-  if (!body.success) return apiError(400, "invalid_body", "Send { chosen: true }, { ignoreCheck: true } or { check: true }");
+  if (!body.success) return apiError(400, "invalid_body", "Send { chosen: true }, { ignoreCheck: true }, { ignoreReady: true } or { check: true }");
   if ("chosen" in body.data) {
     if (!(await chooseItem(id, item))) return apiError(404, "not_found", "Only a finished version can be chosen");
     await syncProject(id);
   } else if ("ignoreCheck" in body.data) {
     if (!(await ignoreCheck(id, item))) return apiError(404, "not_found", "Only a version with a problem found can be ignored");
+  } else if ("ignoreReady" in body.data) {
+    if (!(await ignoreReady(id, item))) return apiError(404, "not_found", "Only a picture with a warning about its video can be ignored");
   } else if (!(await startCheck(id, item))) return apiError(409, "cant_check", "Only a finished storyboard picture or video can be checked (and not while it's being checked).");
   return NextResponse.json(await getFilm(id));
 }

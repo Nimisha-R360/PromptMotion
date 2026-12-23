@@ -4,7 +4,7 @@ import path from "node:path";
 import { nanoid } from "nanoid";
 import { DATA_DIR, exec, one, query, tx } from "@/lib/db";
 import type { MediaFeature } from "@/lib/admin/types";
-import { normalizePlan } from "./plan";
+import { normalizePlan, shotKey } from "./plan";
 import {
   aspectsOf,
   DEFAULT_FILM_SETTINGS,
@@ -22,6 +22,7 @@ import {
   type FilmItemKind,
   type FilmKind,
   type FilmPlan,
+  type FilmReady,
   type FilmSettings,
   type FilmSpend,
   type FilmStage,
@@ -93,20 +94,36 @@ interface ItemRow {
   /** made again automatically from this version (it had a problem), with what the new one must show (018) */
   based_on: string | null;
   feedback: string | null;
+  /**
+   * an edit of based_on (the picture changed, not drawn again), asked for by the person or the checker (023); on a
+   * video: made again with the person's change (feedback), no based_on
+   */
+  edit_by: "person" | "checker" | null;
   check_status: FilmCheck["status"] | null;
   check_issues: FilmCheckIssue[] | null;
   check_fix: string | null;
   check_note: string | null;
   check_ignored: boolean;
+  /** a frame: can its shot's video work from it, as judged against the shot whose key it has (024) */
+  ready: (Omit<FilmReady, "steps"> & { key: string; steps?: string[] }) | null;
 }
 export type FilmItemRow = ItemRow;
+
+/** a frame's verdict before its shot's video, when it was judged against the shot as it is now */
+function freshReady(r: ItemRow, plan: FilmPlan | null): FilmReady | null {
+  if (r.kind !== "frame" || !r.ready || !plan) return null;
+  const shot = plan.shots.find((s) => s.id === r.target);
+  if (!shot || r.ready.key !== shotKey(shot)) return null;
+  const { status, issues, fix, note, ignored, steps } = r.ready;
+  return { status, issues: Array.isArray(issues) ? issues : [], fix: fix ?? null, note: note ?? null, ignored: !!ignored, steps: Array.isArray(steps) ? steps : [] };
+}
 
 const checkOf = (r: ItemRow): FilmCheck | null =>
   r.check_status
     ? { status: r.check_status, issues: Array.isArray(r.check_issues) ? r.check_issues : [], fix: r.check_fix, note: r.check_note, ignored: r.check_ignored }
     : null;
 
-const toItem = (r: ItemRow): FilmItem => ({
+const toItem = (r: ItemRow, plan: FilmPlan | null): FilmItem => ({
   id: r.id,
   kind: r.kind,
   target: r.target,
@@ -123,6 +140,9 @@ const toItem = (r: ItemRow): FilmItem => ({
   finishedAt: r.finished_at,
   check: checkOf(r),
   basedOn: r.based_on,
+  editBy: r.edit_by ?? null,
+  ...(r.edit_by && r.feedback ? { change: r.feedback } : {}),
+  ready: freshReady(r, plan),
 });
 
 /** The user's films, and those made before films had owners. */
@@ -180,6 +200,7 @@ export async function getFilm(id: string): Promise<Film | null> {
   const f = await one<FilmRow>(`SELECT * FROM films WHERE id = $1`, [id]);
   if (!f) return null;
   const items = await query<ItemRow>(`SELECT * FROM film_items WHERE film_id = $1 ORDER BY created_at`, [id]);
+  const plan = f.plan ? normalizePlan(f.plan, kindOf(f.kind)) : null;
   return {
     id: f.id,
     kind: kindOf(f.kind),
@@ -188,8 +209,8 @@ export async function getFilm(id: string): Promise<Film | null> {
     style: (FILM_STYLE_IDS.includes(f.style as FilmStyle) ? f.style : FILM_STYLE_IDS[0]) as FilmStyle,
     aspect: (aspectsOf(kindOf(f.kind)).includes(f.aspect as FilmAspect) ? f.aspect : kindOf(f.kind) === "image" ? "1:1" : "16:9") as FilmAspect,
     settings: parseFilmSettings(f.settings),
-    plan: f.plan ? normalizePlan(f.plan, kindOf(f.kind)) : null,
-    items: items.map(toItem),
+    plan,
+    items: items.map((r) => toItem(r, plan)),
     spent: await filmSpend(id),
     stage: (stagesOf(kindOf(f.kind)).includes(f.stage as FilmStage) ? f.stage : "plan") as FilmStage,
     chat: parseChat(f.chat),
@@ -286,12 +307,14 @@ export async function insertItem(v: {
   /** made again automatically from this version, with what the new one must show */
   basedOn?: string | null;
   feedback?: string | null;
+  /** an edit of basedOn, told what to change (feedback), instead of a picture drawn again from the shot; a video made again with the person's change */
+  editBy?: "person" | "checker" | null;
 }): Promise<ItemRow> {
   const id = nanoid(12);
   const done = v.status !== "running";
   const row = await one<ItemRow>(
-    `INSERT INTO film_items (id, film_id, kind, target, status, source, model, prompt, params, credits, file, mime, seconds, based_on, feedback, finished_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, ${done ? "now()" : "NULL"}) RETURNING *`,
+    `INSERT INTO film_items (id, film_id, kind, target, status, source, model, prompt, params, credits, file, mime, seconds, based_on, feedback, edit_by, finished_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, ${done ? "now()" : "NULL"}) RETURNING *`,
     [
       id,
       v.filmId,
@@ -308,6 +331,7 @@ export async function insertItem(v: {
       v.seconds ?? null,
       v.basedOn ?? null,
       v.feedback ?? null,
+      v.editBy ?? null,
     ],
   );
   await touchFilm(v.filmId);
@@ -361,6 +385,16 @@ export async function saveCheck(itemId: string, v: { status: FilmCheck["status"]
 export const noteCheck = (itemId: string, note: string) => exec(`UPDATE film_items SET check_note = $2 WHERE id = $1`, [itemId, note.slice(0, 300)]);
 
 /** the person decided the checker's warning is wrong: it's no longer shown as a problem */
+/** a frame's verdict before its shot's video (`key`: the shot it was judged against, plan.ts shotKey) */
+export async function saveReady(itemId: string, key: string, v: Omit<FilmReady, "ignored">) {
+  await exec(`UPDATE film_items SET ready = $2 WHERE id = $1`, [itemId, JSON.stringify({ ...v, key, ignored: false })]);
+}
+
+/** the warning before a shot's video is wrong: stop showing it */
+export async function ignoreReady(filmId: string, itemId: string): Promise<boolean> {
+  return (await exec(`UPDATE film_items SET ready = jsonb_set(ready, '{ignored}', 'true') WHERE film_id = $1 AND id = $2 AND ready->>'status' = 'failed'`, [filmId, itemId])) > 0;
+}
+
 export async function ignoreCheck(filmId: string, itemId: string): Promise<boolean> {
   return (await exec(`UPDATE film_items SET check_ignored = true WHERE film_id = $1 AND id = $2 AND check_status = 'failed'`, [filmId, itemId])) > 0;
 }

@@ -43,9 +43,9 @@ export function canExtractFrames(): Promise<boolean> {
   return probe;
 }
 
-function frameAt(file: string, seconds: number, signal?: AbortSignal): Promise<Buffer> {
+function frameAt(file: string, seconds: number, signal?: AbortSignal, maxSide = MAX_SIDE): Promise<Buffer> {
   return new Promise((resolve, reject) => {
-    const args = ["-hide_banner", "-loglevel", "error", "-ss", seconds.toFixed(2), "-i", file, "-frames:v", "1", "-vf", `scale='min(${MAX_SIDE},iw)':-2`, "-f", "image2", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"];
+    const args = ["-hide_banner", "-loglevel", "error", "-ss", seconds.toFixed(2), "-i", file, "-frames:v", "1", "-vf", `scale='min(${maxSide},iw)':-2`, "-f", "image2", "-c:v", "mjpeg", "-q:v", "4", "pipe:1"];
     const p = spawn(FFMPEG(), args, { stdio: ["ignore", "pipe", "pipe"], signal, timeout: 30_000 });
     const out: Buffer[] = [];
     let err = "";
@@ -77,13 +77,13 @@ export async function frameGrid(frames: Buffer[]): Promise<Frame> {
 }
 
 /**
- * Frames of a clip already on disk at the given seconds, as small JPEGs (the films checker: one a second). Throws when
- * ffmpeg is missing or the clip can't be read.
+ * Frames of a clip already on disk at the given seconds, as small JPEGs (the films checker: one a second; `maxSide`:
+ * bigger, to cut a person's spot out of). Throws when ffmpeg is missing or the clip can't be read.
  */
-export async function framesAt(file: string, times: number[], signal?: AbortSignal): Promise<Frame[]> {
+export async function framesAt(file: string, times: number[], signal?: AbortSignal, maxSide = MAX_SIDE): Promise<Frame[]> {
   if (!(await canExtractFrames())) throw new Error("ffmpeg is not installed on the server (set FFMPEG_PATH or add ffmpeg to the PATH)");
   const frames: Frame[] = [];
-  for (const t of times) frames.push({ data: await frameAt(file, t, signal), mime: "image/jpeg" });
+  for (const t of times) frames.push({ data: await frameAt(file, t, signal, maxSide), mime: "image/jpeg" });
   return frames;
 }
 

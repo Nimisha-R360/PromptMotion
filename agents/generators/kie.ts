@@ -3,6 +3,8 @@ import { exec, one } from "@backend/lib/db";
 import { creditLimitReason } from "@backend/lib/admin/credits";
 import { currentSignal } from "@agents/cancel";
 import { usageContext } from "@agents/usage";
+import { voiceRequest } from "@backend/lib/film/requests";
+import { elevenCredits } from "@backend/lib/voice/voices";
 import { download, env, GenerationError, pause, type AspectRatio, type MediaKind, type MediaRequest, type MediaResult, type ProgressFn } from "./common";
 
 /**
@@ -356,8 +358,76 @@ async function runTask(
   };
 }
 
+/** a voice is a few seconds of MP3 (an ElevenLabs minute at 128 kbps is about 1 MB) */
+const MAX_SPEECH_BYTES = 20e6;
+const SPEECH_TIMEOUT_MS = 3 * 60_000;
+/** the app's model id for ElevenLabs V4 (lib/media-models.ts), as the admin console lists it */
+export const SPEECH_MODEL = "elevenlabs-v4";
+
+/**
+ * Read `text` with an ElevenLabs V4 voice on Kie.ai (the same request films use, film/requests.ts voiceRequest): MP3
+ * bytes and what Kie charged. The admin's credit limits are checked first (with what the text will cost); every attempt
+ * is recorded in media_usage as audio. A busy Kie (429) is asked again twice; anything else throws a GenerationError.
+ */
+export async function kieSpeech(text: string, voice: string): Promise<{ data: Buffer; credits: number }> {
+  const key = await kieKey();
+  if (!key) throw new GenerationError("There's no Kie.ai API key: an admin can add it in the admin console, under API keys.");
+  const ctx = usageContext();
+  const userId =
+    ctx?.userId ?? (ctx?.projectId ? ((await one<{ user_id: string | null }>(`SELECT user_id FROM projects WHERE id = $1`, [ctx.projectId]))?.user_id ?? null) : null);
+  const overLimit = await creditLimitReason({ userId, estimate: elevenCredits(text) });
+  if (overLimit) throw new GenerationError(overLimit);
+  const signal = currentSignal();
+  const started = Date.now();
+  const run = { taskId: null as string | null, credits: 0 };
+  const req = voiceRequest(text, voice);
+  try {
+    for (let tries = 0; !run.taskId; tries++) {
+      try {
+        run.taskId = (await call<{ taskId: string }>(key, "/api/v1/jobs/createTask", { method: "POST", body: JSON.stringify(req) }, signal)).taskId;
+      } catch (e) {
+        if (!(e instanceof KieGatewayError) || tries >= 2 || signal?.aborted) throw e;
+        await pause(2_000 * (tries + 1), signal);
+      }
+    }
+    let url: string | null = null;
+    for (let wait = 1_500; !url; wait = Math.min(wait + 500, 3_000)) {
+      await pause(wait, signal);
+      if (signal?.aborted) throw new GenerationError("Stopped.");
+      if (Date.now() - started > SPEECH_TIMEOUT_MS) throw new GenerationError(`Kie.ai took more than ${SPEECH_TIMEOUT_MS / 60_000} minutes.`, true);
+      let info: TaskInfo;
+      try {
+        info = await call<TaskInfo>(key, `/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(run.taskId)}`, { method: "GET" }, signal);
+      } catch (e) {
+        if (e instanceof GenerationError && e.retryable) continue;
+        throw e;
+      }
+      if (typeof info.creditsConsumed === "number") run.credits = info.creditsConsumed;
+      if (info.state === "fail") throw kieError(Number(info.failCode) || 501, info.failMsg ?? undefined);
+      if (info.state === "success") {
+        url = resultUrl(info.resultJson);
+        if (!url) throw new GenerationError("Kie.ai finished but returned no file.", true);
+      }
+    }
+    const file = await download(url, MAX_SPEECH_BYTES, signal);
+    void recordMedia({ kind: "audio", model: SPEECH_MODEL, taskId: run.taskId, status: "success", credits: run.credits, elapsedMs: Date.now() - started });
+    return { data: file.data, credits: run.credits };
+  } catch (e) {
+    void recordMedia({
+      kind: "audio",
+      model: SPEECH_MODEL,
+      taskId: run.taskId,
+      status: signal?.aborted ? "cancelled" : "failed",
+      credits: run.credits,
+      elapsedMs: Date.now() - started,
+      error: (e as Error).message,
+    });
+    throw e;
+  }
+}
+
 /** Record one generation for the admin console (never fails the generation itself). */
-async function recordMedia(r: { kind: MediaKind; model: string; taskId: string | null; status: "success" | "failed" | "cancelled"; credits: number; seconds?: number; elapsedMs: number; error?: string }) {
+async function recordMedia(r: { kind: MediaKind | "audio"; model: string; taskId: string | null; status: "success" | "failed" | "cancelled"; credits: number; seconds?: number; elapsedMs: number; error?: string }) {
   try {
     const ctx = usageContext();
     const projectId = ctx?.projectId ?? null;

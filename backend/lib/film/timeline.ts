@@ -15,6 +15,11 @@ export interface TimelineShot {
   narration: string;
   /** how loud the clip's own sound track is (0 = left out; 1 = full, e.g. it carries the characters' voices) */
   clipVolume: number;
+  /**
+   * The input its sound is read from: a second copy of the clip (picture and sound read from one input stall ffmpeg's
+   * filter graph when the picture waits at a dissolve). The clip's own input when not given.
+   */
+  sound?: number;
   /** the input is a still picture (one of the brand's app screens): shown whole over a blurred copy, slowly zooming */
   still?: boolean;
   /** words shown over the shot ("" = none) */
@@ -77,8 +82,9 @@ export function timeline(shots: TimelineShot[]): { entries: TimelineEntry[]; tot
   const entries = shots.map((s) => {
     const duration = Math.max(s.clip, s.voice > 0 ? VOICE_LEAD + s.voice + VOICE_TAIL : 0);
     // a frozen last picture looks broken in a filmed shot: it plays a little slower instead (not a still or a graphic,
-    // which end on a still picture anyway, and not a clip whose own sound is used: voices and lips would drift)
-    const slow = !s.still && !s.graphic && !(s.clipVolume > 0) && duration > s.clip + 0.02;
+    // which end on a still picture anyway, and not a clip whose own sound is the soundtrack: voices and lips would
+    // drift; its quiet background sound under a voice-over is slowed with it)
+    const slow = !s.still && !s.graphic && !(s.clipVolume >= 1) && duration > s.clip + 0.02;
     const stretch = slow ? Math.round(Math.min(MAX_STRETCH, duration / s.clip) * 1000) / 1000 : 1;
     const e = { start: t, duration, hold: Math.max(0, duration - s.clip * stretch), stretch, voiceAt: t + VOICE_LEAD };
     t += duration;
@@ -320,7 +326,13 @@ export function filterGraph(o: {
   });
   o.shots.forEach((s, i) => {
     if (!(s.clipVolume > 0)) return;
-    parts.push(`[${i}:a]atrim=0:${n3(s.clip)},asetpts=PTS-STARTPTS,aformat=channel_layouts=stereo,volume=${Math.round(s.clipVolume * 100) / 100},adelay=${Math.round(o.entries[i].start * 1000)}:all=1[c${i}]`);
+    const e = o.entries[i];
+    // the clip's quiet background sound under a voice-over: slowed with its picture, faded in and out so it doesn't
+    // stop dead at a cut (a graphic or the end screen after it has no sound of its own)
+    const bed = s.clipVolume < 1;
+    const len = s.clip * e.stretch;
+    const shape = bed ? `${e.stretch > 1 ? `atempo=${Math.round((1 / e.stretch) * 1000) / 1000},` : ""}afade=t=in:d=0.25,afade=t=out:st=${n3(len - 0.5)}:d=0.5,` : "";
+    parts.push(`[${s.sound ?? i}:a]atrim=0:${n3(s.clip)},asetpts=PTS-STARTPTS,${shape}aformat=channel_layouts=stereo,volume=${Math.round(s.clipVolume * 100) / 100},adelay=${Math.round(e.start * 1000)}:all=1[c${i}]`);
     sounds.push(`[c${i}]`);
   });
   if (o.music) {

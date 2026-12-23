@@ -5,6 +5,8 @@ import { apiError } from "@/lib/api";
 import { creditLimitReason } from "@/lib/admin/credits";
 import { getFilm } from "@/lib/film/data";
 import { FilmError, planStep, startStep } from "@/lib/film/generate";
+import { readyFor } from "@/lib/film/ready-check";
+import { CHANGE_MAX } from "@/lib/film/types";
 import { KieError, kieCredits } from "@/lib/kie/client";
 
 export const runtime = "nodejs";
@@ -17,6 +19,12 @@ const Body = z.object({
   targets: z.array(z.string().max(40)).min(1).max(40),
   /** only estimate the cost (and read the balance); start nothing */
   dryRun: z.boolean().optional(),
+  /** with dryRun, for videos: also whether each shot can work from its picture (worked out now when it changed) */
+  ready: z.boolean().optional(),
+  /** storyboard pictures to change instead of drawing them again, with what to change, by shot id (edit mode) */
+  changes: z.record(z.string().max(40), z.string().trim().min(2).max(CHANGE_MAX)).optional(),
+  /** with a change: the shot whose picture it copies from ("the same door as shot 1"), by shot id */
+  matches: z.record(z.string().max(40), z.string().max(40)).optional(),
 });
 
 /** start making pictures / clips / voices (after checking the credit limits and the kie.ai balance cover the estimate) */
@@ -28,7 +36,7 @@ export async function POST(req: Request, { params }: Ctx) {
   const { user } = access;
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return apiError(400, "invalid_body", parsed.error.issues[0]?.message ?? "Invalid body");
-  const { kind, targets, dryRun } = parsed.data;
+  const { kind, targets, dryRun, ready, changes, matches } = parsed.data;
   try {
     if (dryRun) {
       const film = await getFilm(id);
@@ -39,9 +47,11 @@ export async function POST(req: Request, { params }: Ctx) {
       const estimate = jobs.filter((j) => !j.blocked).reduce((t, j) => t + j.credits, 0);
       // a credit limit that would stop it (said before the person is asked to approve the cost)
       const limit = paid && estimate > 0 ? await creditLimitReason({ userId: user.id, filmId: id, estimate }) : null;
-      return NextResponse.json({ estimate, balance, jobs, limit });
+      // before videos: the check that each shot can work from its picture (the vision model, no kie.ai credits)
+      const checked = ready && kind === "clip" && !limit ? await readyFor(film, jobs.filter((j) => !j.blocked && !j.graphic).map((j) => j.target)) : [];
+      return NextResponse.json({ estimate, balance, jobs, limit, ready: checked });
     }
-    const r = await startStep(id, kind, targets, user.id);
+    const r = await startStep(id, kind, targets, user.id, changes, matches);
     return NextResponse.json({ ...r, film: await getFilm(id) });
   } catch (e) {
     if (e instanceof FilmError) return apiError(e.status, e.code, e.message);

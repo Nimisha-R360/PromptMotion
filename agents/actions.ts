@@ -7,8 +7,8 @@ import { isWarm, type LlmPhase } from "@agents/llm";
 import { getComponent } from "@backend/runtime/registry";
 import { isChartId, isCounterId, isTextRevealId } from "@backend/runtime/cards";
 import { assetInfo, deleteAsset, deleteBackdropAsset, saveAsset } from "@backend/lib/assets";
-import { speak } from "@backend/lib/voice/tts";
 import { voiceCoversText, voiceoverLanguageOk } from "@backend/lib/voice/voices";
+import { ELEVEN_OUTAGE_MS, elevenOutage, speakSlide } from "@agents/voiceover";
 import { writeNarration } from "@agents/narration";
 import { getTheme } from "@backend/runtime/themes";
 import { SLOT_CATEGORY, STYLES, type Backdrop, type Layout, type SlideSpec, type Slot } from "@backend/runtime/types";
@@ -226,15 +226,17 @@ export async function designSlide(projectId: string, index: number, feedback: st
 
 /**
  * Slide `index`'s voiceover: write its narration (when it has none, or `rewrite`) and record it with the project's
- * voice. A recording that already matches the narration, voice and speed is kept.
+ * voice (ElevenLabs, or the free voice standing in when ElevenLabs can't: agents/voiceover.ts). A recording that
+ * already matches the narration, voice and speed is kept, and so is the free voice's stand-in while ElevenLabs is
+ * still failing, unless `retry` (Record pressed on this slide) asks ElevenLabs again.
  */
-export async function voiceSlide(projectId: string, index: number, r: Reporter, opts: { rewrite?: boolean } = {}) {
+export async function voiceSlide(projectId: string, index: number, r: Reporter, opts: { rewrite?: boolean; retry?: boolean } = {}) {
   const project = await need(projectId);
   const slide = project.slides[index];
   if (!slide?.spec) throw new ActionError(`Slide ${index + 1} has no design yet.`);
   if (!voiceoverLanguageOk(project.options.language)) throw new ActionError(`The voice speaks English only, and this video is in ${project.options.language}.`);
   const n = index + 1;
-  const { voice, speed } = project.voiceover;
+  const { engine, voice, speed } = project.voiceover;
   let spec = slide.spec;
   if (opts.rewrite || !spec.narration?.trim()) {
     r.status("narrating", `Writing the voiceover for slide ${n}…`);
@@ -246,16 +248,33 @@ export async function voiceSlide(projectId: string, index: number, r: Reporter, 
   }
   const text = spec.narration!.trim();
   const old = spec.voice;
-  if (old && old.text === text && old.voice === voice && old.speed === speed && voiceCoversText(old)) return { slide: n, seconds: old.duration, upToDate: true };
-  r.status("recording", `Recording the voiceover for slide ${n}…`);
-  const speech = await speak(text, voice, speed);
+  const sameVoice = old && (old.voice === voice || (old.fallback?.for === voice && !opts.retry && !!elevenOutage()));
+  if (old && sameVoice && old.text === text && old.speed === speed && voiceCoversText(old)) return { slide: n, seconds: old.duration, upToDate: true, credits: 0 };
+  const eleven = engine === "elevenlabs" && (opts.retry || !elevenOutage());
+  r.status("recording", `Recording the voiceover for slide ${n}${eleven ? " with ElevenLabs" : ""}…`);
+  const speech = await speakSlide(text, project.voiceover, {
+    retry: opts.retry,
+    onFallback: () => r.status("recording", `ElevenLabs couldn't record it: the free voice is reading slide ${n}…`),
+  });
   throwIfCancelled(); // a stop during recording keeps the old voiceover
   const src = await saveAsset(projectId, speech.mp3, "audio/mpeg", `voiceover-slide-${n}.mp3`);
   // the slide may have changed while recording (e.g. its narration was edited): store on top of the latest design
   const latest = (await need(projectId)).slides[index].spec ?? spec;
-  await patchSlideSpec(projectId, index, { ...latest, voice: { src, duration: speech.duration, text, voice, speed, captions: speech.captions } });
+  const recorded = { src, duration: speech.duration, text, voice: speech.voice, speed, captions: speech.captions, ...(speech.fallback ? { fallback: speech.fallback } : {}) };
+  await patchSlideSpec(projectId, index, { ...latest, voice: recorded });
   await deleteAsset(projectId, old?.src);
-  return { slide: n, seconds: speech.duration, upToDate: false };
+  // said once, when ElevenLabs starts failing (the slides read meanwhile show it in the Voice panel)
+  if (speech.outageStarted && speech.fallback) {
+    const why = /[.!?]$/.test(speech.fallback.reason) ? speech.fallback.reason : `${speech.fallback.reason}.`;
+    await addMessage(
+      projectId,
+      "assistant",
+      "text",
+      `ElevenLabs couldn't record the voiceover: ${why} The free voice read slide ${n} instead, and reads new recordings for the next ${ELEVEN_OUTAGE_MS / 60_000} minutes. To try ElevenLabs again on a slide, press Record in the Voice panel.`,
+      { index },
+    );
+  }
+  return { slide: n, seconds: speech.duration, upToDate: false, credits: speech.credits, ...(speech.fallback ? { fallback: speech.fallback.reason } : {}) };
 }
 
 /** Voiceover for every designed slide (writes missing narrations, records missing or out-of-date ones). */
@@ -263,8 +282,13 @@ export async function voiceVideo(projectId: string, r: Reporter) {
   const todo = (await need(projectId)).slides.filter((s) => s.spec).map((s) => s.index);
   if (!todo.length) throw new ActionError("Design a slide first.");
   let recorded = 0;
-  for (const i of todo) if (!(await voiceSlide(projectId, i, r)).upToDate) recorded++;
-  return { slides: todo.length, recorded };
+  let credits = 0;
+  for (const i of todo) {
+    const done = await voiceSlide(projectId, i, r);
+    if (!done.upToDate) recorded++;
+    credits += done.credits;
+  }
+  return { slides: todo.length, recorded, credits: Math.round(credits * 100) / 100 };
 }
 
 /** Approve a slide; returns the next slide that still needs work (or null when the video is complete). */

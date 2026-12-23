@@ -53,13 +53,16 @@ export interface VisionOptions<T> {
   maxTokens?: number;
   /** ChatGPT: "high" to see small details (default "low") */
   detail?: "low" | "high";
+  /** another model of the same provider than the agent's (e.g. a stronger one for a harder look) */
+  model?: string;
 }
 
 /** One validated answer about the images; a transient provider error is retried once. */
 export async function visionJson<T>(o: VisionOptions<T>): Promise<T> {
   const agent = o.agent ?? "critic";
-  const target = await visionProvider(agent);
-  if (!target) throw new VisionUnavailableError();
+  const found = await visionProvider(agent);
+  if (!found) throw new VisionUnavailableError();
+  const target = o.model ? { ...found, model: o.model } : found;
   return withUsage({ agent }, () =>
     traced({ agent, kind: "vision", provider: target.provider, model: target.model, detail: `${o.images.length} image${o.images.length === 1 ? "" : "s"}` }, () => look(o, target)),
   );
@@ -85,8 +88,13 @@ async function look<T>(o: VisionOptions<T>, target: VisionTarget): Promise<T> {
         maxTokens: o.maxTokens,
         detail: o.detail,
       });
-      const parsed = o.schema.safeParse(parseJsonLoose<unknown>(text));
+      const value = parseJsonLoose<unknown>(text);
+      const parsed = o.schema.safeParse(value);
       if (parsed.success) return parsed.data;
+      // the answer inside a copy of the schema's outline: {"type":"object","properties":{…the answer…}}
+      const inner = schemaWrapped(value);
+      const unwrapped = inner === undefined ? null : o.schema.safeParse(inner);
+      if (unwrapped?.success) return unwrapped.data;
       last = new Error(`invalid review: ${parsed.error.issues[0]?.message ?? "schema mismatch"}`);
     } catch (e) {
       if (job?.aborted) throw new CancelledError();
@@ -96,4 +104,15 @@ async function look<T>(o: VisionOptions<T>, target: VisionTarget): Promise<T> {
     }
   }
   throw last instanceof Error ? last : new Error(String(last));
+}
+
+/**
+ * The answer a model put inside a copy of the schema's outline (`{"type": "object", "properties": {answer}}`, seen
+ * from a cheap vision model on a schema with arrays of objects), or undefined when it isn't wrapped like that.
+ */
+export function schemaWrapped(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const v = value as Record<string, unknown>;
+  if (v.type !== "object" || !v.properties || typeof v.properties !== "object" || Array.isArray(v.properties)) return undefined;
+  return v.properties;
 }

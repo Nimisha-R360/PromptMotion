@@ -16,6 +16,12 @@ export interface StepConfirm {
   title: string;
   text: string;
   go: () => void;
+  /** shown as a list under the text (e.g. what the check before a video found) */
+  list?: string[];
+  /** the main button (default "Make them") */
+  action?: string;
+  /** a second choice next to it (e.g. "Fix it first") */
+  other?: { label: string; go: () => void };
 }
 
 /** what a finished step cost, with the balance left (shown in the chat and as a toast) */
@@ -47,7 +53,7 @@ export function useFilm(filmId: string, onKie: (s: KieStatus) => void) {
   }, [filmId]);
 
   // while anything is being made or checked, look again every few seconds
-  const running = film?.items.some((i) => i.status === "running" || i.check?.status === "running") ?? false;
+  const running = film?.items.some((i) => i.status === "running" || i.check?.status === "running" || i.ready?.status === "running") ?? false;
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => void load(), 3000);
@@ -89,10 +95,12 @@ export function useFilm(filmId: string, onKie: (s: KieStatus) => void) {
 
   /**
    * Start a step; paid ones over CONFIRM_FROM credits (and every video) ask first, unless `ask` is false (the person
-   * already agreed to the cost). Resolves true when something was started.
+   * already agreed to the cost). Resolves true when something was started. `changes`: pictures to change instead of
+   * drawing them again, with what to change, by shot id (edit mode: the same price), or for videos the person's words
+   * from the Change box; `matches`: the other shot each picture's change copies from.
    */
   const make = useCallback(
-    async (kind: FilmItemKind, targets: string[], what: string, ask = true): Promise<boolean> => {
+    async (kind: FilmItemKind, targets: string[], what: string, ask = true, changes?: Record<string, string>, matches?: Record<string, string>): Promise<boolean> => {
       if (!targets.length) return false;
       try {
         const est = await filmsApi.estimate(filmId, kind, targets);
@@ -108,7 +116,7 @@ export function useFilm(filmId: string, onKie: (s: KieStatus) => void) {
         }
         const start = async (): Promise<boolean> => {
           try {
-            const r = await filmsApi.generate(filmId, kind, targets);
+            const r = await filmsApi.generate(filmId, kind, targets, changes, matches);
             setFilm(r.film);
             const ids = new Set(r.film.items.filter((i) => i.kind === kind && i.status === "running" && targets.includes(i.target)).map((i) => i.id));
             if (ids.size) batches.current.push({ kind, ids });

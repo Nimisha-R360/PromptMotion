@@ -9,6 +9,7 @@ import { filmMusic } from "@/lib/brand-types";
 import { chosenItem, filmDir, getFilm } from "./data";
 import { FilmError, probeSeconds } from "./generate";
 import { graphicBackdrop, renderGraphic } from "./graphic";
+import { SILENT_SHOT_SOUND } from "./plan";
 import { clipVolume, END_CARD_SECONDS, filterGraph, overlayAss, timeline, VOICE_LEAD, VOICE_TAIL, type TimelineShot } from "./timeline";
 import { isScreenShot } from "./types";
 
@@ -70,6 +71,12 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
       const seconds = voice?.file && fs.existsSync(voice.file) ? ((voice.seconds ? Number(voice.seconds) : null) ?? (await probeSeconds(voice.file)) ?? 0) : 0;
       return { file: voice?.file ?? null, seconds };
     };
+    // the brand's music, quiet under voices; without it, the videos' own sound (Veo makes a soft music-like bed) plays
+    // quietly under the voice-over, so a shot is never silent after its line or between lines
+    const track = filmMusic(brand, film.settings.music);
+    const musicFile = track ? await brandAsset(track.id) : null;
+    if (track && !musicFile) warnings.push(`The music "${track.name}" is no longer in the brand kit, so the film has none.`);
+    const background = film.settings.clipSound || !musicFile;
     for (const shot of plan.shots) {
       if (isScreenShot(shot)) {
         // one of the brand's app screens: a still, as long as the shot or its narration
@@ -109,7 +116,10 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
       const voiceLen = voice.seconds;
       if (shot.narration.trim() && !voiceLen) warnings.push(`"${shot.title}" has narration but no voice yet, so it's silent.`);
       const dialogue = shot.dialogue.length > 0;
-      const volume = clipVolume({ dialogue, narration: voiceLen > 0, clipSound: film.settings.clipSound, hasAudio: (dialogue || film.settings.clipSound) && (await hasAudio(clip.file)) });
+      // a silent shot's own sound is never played: its piano was asked for only to get past Google's audio filter
+      // (plan.ts), and Veo sometimes adds talking to it anyway, in a language of its own choosing
+      const piano = !dialogue && "prompt" in clip && clip.prompt.includes(SILENT_SHOT_SOUND);
+      const volume = clipVolume({ dialogue, narration: voiceLen > 0, clipSound: background, hasAudio: !piano && (dialogue || background) && (await hasAudio(clip.file)) });
       if (dialogue && !volume) warnings.push(`The video of "${shot.title}" came without sound, so its lines can't be heard. Make it again.`);
       shots.push({ clip: clipLen, voice: voiceLen, narration: shot.narration, clipVolume: volume, onScreen: shot.onScreen, ...(shot.graphic ? { graphic: true } : {}) });
       clips.push(["-i", clip.file]);
@@ -131,13 +141,17 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
     if (logo) extra.push(["-loop", "1", "-framerate", "30", "-t", String(END_CARD_SECONDS), "-i", logo.file]);
     const total = shotsEnd + (endCard?.seconds ?? 0);
 
-    // the brand's music, quiet under voices
-    const track = filmMusic(brand, film.settings.music);
-    const musicFile = track ? await brandAsset(track.id) : null;
-    if (track && !musicFile) warnings.push(`The music "${track.name}" is no longer in the brand kit, so the film has none.`);
     const talking = shots.some((s) => s.voice > 0 || s.clipVolume >= 1);
     const music = musicFile ? { input: next++, volume: talking ? 0.12 : shots.some((s) => s.clipVolume > 0) ? 0.18 : 0.3 } : null;
     if (musicFile) extra.push(["-stream_loop", "-1", "-t", total.toFixed(3), "-i", musicFile.file]);
+    // a clip whose own sound is used is opened a second time for it: reading its picture and its sound from one input
+    // stalls ffmpeg for good when the picture waits at a dissolve
+    shots.forEach((s, i) => {
+      if (s.clipVolume > 0) {
+        s.sound = next++;
+        extra.push(["-i", clips[i][clips[i].length - 1]]);
+      }
+    });
 
     const words = overlayAss({
       aspect: film.aspect,
@@ -190,11 +204,24 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
       ],
       { cwd: dir },
     );
+    // a film of a minute takes about a minute here: one that runs far longer is stuck, and is stopped (never spins on)
+    const limit = Math.max(180, total * 15) * 1000;
+    let timer: NodeJS.Timeout | undefined;
     try {
-      await enc.finish();
+      await Promise.race([
+        enc.finish(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            enc.kill();
+            reject(new Error(`it took over ${Math.round(limit / 60_000)} minutes and was stopped. Try again; if it happens again, tell the team.`));
+          }, limit);
+        }),
+      ]);
     } catch (e) {
       await fs.promises.rm(part, { force: true });
       throw new FilmError(500, "ffmpeg", `Couldn't put the film together: ${(e as Error).message}`.slice(0, 500));
+    } finally {
+      clearTimeout(timer);
     }
     await fs.promises.rename(part, out);
     const bytes = (await fs.promises.stat(out)).size;

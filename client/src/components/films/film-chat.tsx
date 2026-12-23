@@ -14,6 +14,7 @@ import {
   Mic,
   Music,
   Palette,
+  Pencil,
   RefreshCw,
   Smartphone,
   ScanSearch,
@@ -31,11 +32,12 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { useFilm, type StepReport } from "@/hooks/use-film";
 import { brandApi, brandAssetUrl } from "@/lib/brand-api";
-import { exportUrl, filmsApi, itemUrl, takeFirstMessage, type KieStatus } from "@/lib/films-api";
+import { exportUrl, filmsApi, itemUrl, takeFirstMessage, type KieStatus, type StepEstimate } from "@/lib/films-api";
 import { cn } from "@/lib/utils";
 import { brandIsSetUp, filmMusic, type BrandKit } from "@backend/lib/brand-types";
 import { planSeconds } from "@backend/lib/film/plan";
 import {
+  CHANGE_MAX,
   CHECKS,
   creditsLabel,
   ELEVENLABS_VOICES,
@@ -44,8 +46,10 @@ import {
   hasProblem,
   isFilmedShot,
   isScreenShot,
+  notReady,
   pictureIsRight,
   planLanguage,
+  READY_CHECKS,
   stagesOf,
   styleOf,
   type Film,
@@ -54,9 +58,12 @@ import {
   type FilmItem,
   type FilmItemKind,
   type FilmKind,
+  type FilmPictureChange,
+  type FilmReady,
   type FilmRedo,
   type FilmShot,
   type FilmStage,
+  type FilmVideoChange,
   type FilmVideoFix,
   VIDEO_MODEL_IDS,
   VIDEO_MODELS,
@@ -96,7 +103,8 @@ export const IMAGE_EXAMPLES = [
 ];
 export const EXAMPLES: Record<FilmKind, string[]> = { film: FILM_EXAMPLES, image: IMAGE_EXAMPLES };
 
-type QueueStep = { kind: FilmItemKind; targets: string[] } | "export";
+/** `changes`: pictures changed instead of drawn again, with what to change, by shot id (edit mode); `matches`: the other shot each change copies from */
+type QueueStep = { kind: FilmItemKind; targets: string[]; changes?: Record<string, string>; matches?: Record<string, string> } | "export";
 
 export function FilmChat({
   filmId,
@@ -124,34 +132,47 @@ export function FilmChat({
   // steps that run one after the other (each needs the one before it): pictures → storyboard → videos → film
   const queue = useRef<QueueStep[]>([]);
   const current = useRef<{ kind: FilmItemKind; targets: string[]; since: string } | null>(null);
+  // "Fix it first" in the check before a video: the problems go to the director (set below, once send exists)
+  const fixLater = useRef<(text: string) => void>(() => undefined);
 
-  /** `fix`: sent by "Fix it" on a shot's video */
-  const send = async (text: string, fix?: FilmVideoFix) => {
-    const t = text.trim();
-    if (t.length < 2 || abort.current) return;
-    const ac = new AbortController();
-    abort.current = ac;
-    setPending(t);
-    setDraft("");
+  /**
+   * make(), but videos first go through the check before a video (the vision model, no kie.ai credits): when a shot
+   * probably won't come out right from its picture, the person sees what was found and chooses: fix it first (the
+   * director changes the shot; the others are made now), make it anyway, or cancel. Resolves true when something started.
+   */
+  const makeChecked = async (kind: FilmItemKind, targets: string[], what: string, ask = true, changes?: Record<string, string>, matches?: Record<string, string>): Promise<boolean> => {
+    if (kind !== "clip" || !film?.plan || !targets.length) return make(kind, targets, what, ask, changes, matches);
+    const wait = toast.loading("Checking each shot can work as a video, before anything is spent…");
+    let est: StepEstimate | null = null;
     try {
-      setFilm(await filmsApi.chat(filmId, t, ac.signal, fix));
-    } catch (e) {
-      if (!ac.signal.aborted) toast.error((e as Error).message, { duration: 10_000 });
-      setDraft(t);
+      est = await filmsApi.estimate(filmId, kind, targets, true);
+    } catch {
+      est = null;
     } finally {
-      abort.current = null;
-      setPending(null);
+      toast.dismiss(wait);
     }
+    const bad = (est?.ready ?? []).filter((r) => r.ready.status === "failed" && !r.ready.ignored);
+    if (!est || est.limit || !bad.length) return make(kind, targets, what, ask, changes, matches);
+    const f = film;
+    const name = (t: string) => `Shot ${f.plan!.shots.findIndex((s) => s.id === t) + 1}`;
+    const others = targets.filter((t) => !bad.some((b) => b.target === t));
+    const one = bad.length === 1;
+    setConfirm({
+      title: one ? `${name(bad[0].target)}’s video probably won’t come out right` : `${bad.length} of these videos probably won’t come out right`,
+      text: `Checked before anything is spent. Fix ${one ? "it" : "them"} first: the director changes the shot${one ? "" : "s"} so the video can work${others.length ? `, and the other ${others.length === 1 ? "video is" : `${others.length} videos are`} made now` : ""}. Or make ${others.length || !one ? "all of them" : "it"} anyway for about ${creditsLabel(est.estimate)}.`,
+      list: bad.flatMap((b) => b.ready.issues.map((i) => `${name(b.target)} · ${READY_CHECKS[i.check]}: ${i.note}`)),
+      action: `Make anyway · ${creditsLabel(est.estimate)}`,
+      other: {
+        label: others.length ? `Fix ${one ? name(bad[0].target).toLowerCase() : "those"} first, make the others` : "Fix it first",
+        go: () => {
+          if (others.length) void make(kind, others, what, false, changes, matches);
+          fixLater.current(readyFixMessage(f, bad));
+        },
+      },
+      go: () => void make(kind, targets, what, false, changes, matches),
+    });
+    return false;
   };
-
-  // a film opened right after it was created: send the idea it was started with (taken once)
-  const loaded = !!film;
-  useEffect(() => {
-    if (!loaded) return;
-    const first = takeFirstMessage(filmId);
-    if (first) void Promise.resolve().then(() => send(first));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the film has loaded
-  }, [loaded, filmId]);
 
   const putTogether = async () => {
     setExporting(true);
@@ -188,7 +209,7 @@ export function FilmChat({
     if (!next) return;
     if (next === "export") return void putTogether();
     current.current = { ...next, since: new Date(Date.now() - 2000).toISOString() };
-    if (!(await make(next.kind, next.targets, whatOf(f, next.kind), false))) {
+    if (!(await makeChecked(next.kind, next.targets, whatOf(f, next.kind), false, next.changes, next.matches))) {
       current.current = null;
       queue.current = [];
     }
@@ -200,16 +221,90 @@ export function FilmChat({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs when what's being made changes
   }, [film, running]);
 
-  /** start these steps in order; `ask`: confirm the total first (with `warn` above it) */
-  const runSteps = (steps: QueueStep[], ask: { title: string; credits: number; warn?: string } | null) => {
+  /** start these steps in order; `ask`: confirm the total first (with `warn` above it). `f`: the film as it is now */
+  const runSteps = (steps: QueueStep[], ask: { title: string; credits: number; warn?: string } | null, f = film) => {
     const go = () => {
       // a step with nothing to make (e.g. every shot shows an app screen) is skipped, not treated as a failure
       queue.current = steps.filter((x) => x === "export" || x.targets.length > 0);
-      if (film && !running) void advance(film);
+      if (f && !f.items.some((i) => i.status === "running")) void advance(f);
     };
     if (!ask || ask.credits <= 0) return go();
     setConfirm({ title: ask.title, text: `${ask.warn ? `${ask.warn} ` : ""}About ${creditsLabel(ask.credits)} from the team's kie.ai balance.`, go });
   };
+
+  /**
+   * Make what the director listed: pictures with a change are edited, the rest made again. `agreed`: the picture or
+   * video the person already agreed to change (the Change box): only that one starts without asking.
+   */
+  const runRedo = (f: Film, redo: FilmRedo[], agreed?: { kind: "frame" | "clip"; target: string }) => {
+    const steps = (["look", "frame", "clip"] as const)
+      .map((kind) => {
+        const these = redo.filter((r) => r.kind === kind);
+        const changes = Object.fromEntries(these.filter((r) => r.change).map((r) => [r.target, r.change!]));
+        const matches = Object.fromEntries(these.filter((r) => r.change && r.match).map((r) => [r.target, r.match!]));
+        return { kind, targets: these.map((r) => r.target), ...(Object.keys(changes).length ? { changes } : {}), ...(Object.keys(matches).length ? { matches } : {}) };
+      })
+      .filter((s) => s.targets.length);
+    const only = !!agreed && redo.length === 1 && redo[0].kind === agreed.kind && redo[0].target === agreed.target;
+    const changed = redo.filter((r) => r.kind === "frame" && r.change).length;
+    const again = redo.length - changed;
+    const title = [changed ? `change ${changed} ${changed === 1 ? "picture" : "pictures"}` : "", again ? `make ${again} ${again === 1 ? "thing" : "things"} again` : ""].filter(Boolean).join(" and ");
+    // the Change box's price covered only that picture or video: more costs more, so it's asked first
+    const warn = agreed && !only ? "The director says your change needs more than that one (see its reply in the chat)." : undefined;
+    runSteps(steps, only ? null : { title: `${title.charAt(0).toUpperCase()}${title.slice(1)}?`, credits: redoCost(f, redo), warn }, f);
+  };
+
+  /**
+   * `fix`: sent by "Fix it" on a shot's video. `picture` / `video`: sent by the Change box on a picture or a video: once
+   * the director has changed the shot, the picture is edited (or the video made again) straight away (the person
+   * already agreed to its price); anything more the director wants made is asked first. Resolves true when the
+   * director answered.
+   */
+  const send = async (text: string, fix?: FilmVideoFix, picture?: FilmPictureChange, video?: FilmVideoChange): Promise<boolean> => {
+    const t = text.trim();
+    if (t.length < 2 || abort.current) return false;
+    const ac = new AbortController();
+    abort.current = ac;
+    setPending(t);
+    const box = picture ? { kind: "frame" as const, target: picture.target } : video ? { kind: "clip" as const, target: video.target } : undefined;
+    if (!box) setDraft("");
+    try {
+      const f = await filmsApi.chat(filmId, t, ac.signal, fix, picture, video);
+      setFilm(f);
+      const redo = f.chat.at(-1)?.redo ?? [];
+      if (box && redo.length) runRedo(f, redo, box);
+      return true;
+    } catch (e) {
+      if (!ac.signal.aborted) toast.error((e as Error).message, { duration: 10_000 });
+      if (!box) setDraft(t);
+      return false;
+    } finally {
+      abort.current = null;
+      setPending(null);
+    }
+  };
+
+  /** the Change box on a picture or a video: the person's words go to the director, then the picture is edited or the video made again */
+  const changeItem = (f: Film, kind: "frame" | "clip", target: string, words: string) => {
+    const n = f.plan!.shots.findIndex((s) => s.id === target) + 1;
+    const w = words.trim();
+    if (kind === "clip") return send(`Change shot ${n}’s video: ${w}`, undefined, undefined, { target, change: w });
+    const what = f.kind === "image" ? (f.plan!.shots.length === 1 ? "the picture" : `picture ${n}`) : `shot ${n}’s picture`;
+    return send(`Change ${what}: ${w}`, undefined, { target, change: w });
+  };
+
+  useEffect(() => {
+    fixLater.current = (text) => void send(text);
+  });
+
+  // a film opened right after it was created: send the idea it was started with (taken once)
+  const loaded = !!film;
+  useEffect(() => {
+    if (!loaded) return;
+    const first = takeFirstMessage(filmId);
+    if (first) void Promise.resolve().then(() => send(first));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the film has loaded
+  }, [loaded, filmId]);
 
   if (!film)
     return (
@@ -256,12 +351,7 @@ export function FilmChat({
           setDraft={setDraft}
           onSend={(t) => void send(t)}
           onStop={() => abort.current?.abort()}
-          onRedo={(redo) => {
-            const steps = (["look", "frame", "clip"] as const)
-              .map((kind) => ({ kind, targets: redo.filter((r) => r.kind === kind).map((r) => r.target) }))
-              .filter((s) => s.targets.length);
-            runSteps(steps, { title: `Make ${redo.length} ${redo.length === 1 ? "thing" : "things"} again?`, credits: redoCost(film, redo) });
-          }}
+          onRedo={(redo) => runRedo(film, redo)}
         />
         <section className="flex min-h-0 flex-col gap-3 overflow-y-auto rounded-xl border bg-card p-3 md:p-4">
           {!film.plan ? (
@@ -287,8 +377,10 @@ export function FilmChat({
               film={film}
               setFilm={setFilm}
               kind="frame"
-              intro="Your pictures. Redo any that aren't right (only that one is charged again), or ask for a change in the chat. Download the ones you like."
+              intro="Your pictures. Change part of one (the rest stays as it is), Redo one to draw it again (only that one is charged), or ask in the chat. Download the ones you like."
               onMake={(targets) => void make("frame", targets, whatOf(film, "frame"))}
+              onChange={(t, words) => changeItem(film, "frame", t, words)}
+              fixing={!!pending}
             />
           ) : film.stage === "plan" ? (
             <PlanStage film={film} busy={!!pending} onApprove={() => void save({ stage: "looks" }).then(() => runSteps([{ kind: "look", targets: missing(film, "look") }], null))} />
@@ -310,8 +402,9 @@ export function FilmChat({
               film={film}
               setFilm={setFilm}
               kind="frame"
-              intro="The first picture of each shot. Each one continues from the shot before, in the same place. Each is checked against its shot; look at them too: a video made from a wrong picture is wasted."
+              intro="The first picture of each shot. Later shots in the same place are cut out of its first shot and redrawn, so the room and desks stay the same. Each is checked against its shot, and for whether its video can work from it; look at them too: a video made from a wrong picture is wasted. Change fixes part of a picture and keeps the rest; Redo draws it again."
               onMake={(targets) => void make("frame", targets, WHAT.frame)}
+              onChange={(t, words) => changeItem(film, "frame", t, words)}
               onFix={(t, fix) => void send(t, fix)}
               fixing={!!pending}
               next={{
@@ -332,8 +425,9 @@ export function FilmChat({
               film={film}
               setFilm={setFilm}
               kind="clip"
-              intro="Each shot brought to life, with the characters' voices when they speak. Each video is checked against its shot. Redo any that went wrong (only that one is charged again)."
-              onMake={(targets) => void make("clip", targets, WHAT.clip)}
+              intro="Each shot brought to life, with the characters' voices when they speak. Each video is checked against its shot. Change one to make it again with what you want different (from the same first picture), or Redo it as it is; only that one is charged again."
+              onMake={(targets) => void makeChecked("clip", targets, WHAT.clip)}
+              onChange={(t, words) => changeItem(film, "clip", t, words)}
               onFix={(t, fix) => void send(t, fix)}
               fixing={!!pending}
               onVideoModel={(videoModel) => void save({ settings: { videoModel } })}
@@ -399,6 +493,18 @@ function fixMessage(film: Film, item: FilmItem): string {
   const frame = film.items.find((i) => i.kind === "frame" && i.target === item.target && i.chosen && i.status === "done");
   const keep = item.kind === "clip" && pictureIsRight(frame) ? " Keep the storyboard picture as it is (it was checked and looks right): only the video needs to be made again." : "";
   return `The checker found problems in shot ${n}’s ${what}: ${problems}.${fix} Rewrite shot ${n}’s description cleanly so it simply describes the right version, and keep everything else the same.${keep}`;
+}
+
+/** the chat message "Fix it" sends for the check before a video: the director changes the shot so its video can work */
+function readyFixMessage(film: Film, found: { target: string; ready: FilmReady }[]): string {
+  const shots = found.map(({ target, ready }) => {
+    const n = film.plan!.shots.findIndex((s) => s.id === target) + 1;
+    const problems = ready.issues.map((i) => `${READY_CHECKS[i.check]}: ${i.note.replace(/[.\s]+$/, "")}`).join("; ");
+    const steps = ready.steps.length ? ` Its steps as the checker read them: ${ready.steps.join("; ")}.` : "";
+    return `Before making shot ${n}’s video, the checker found it probably won’t come out right: ${problems}.${ready.fix ? ` What would make it work: ${ready.fix}` : ""}${steps}`;
+  });
+  const one = found.length === 1;
+  return `${shots.join(" ")} Change ${one ? "that shot" : "those shots"} so ${one ? "its video" : "their videos"} can work: fewer steps (give the rest a shot of its own right after it, in the same place, or leave them out when the next shot shows how it ended), and when the first picture doesn't fit the action, change the picture. Keep everything else the same.`;
 }
 
 function redoCost(film: Film, redo: FilmRedo[]): number {
@@ -532,7 +638,7 @@ function ChatPanel({
           ) : (
             <Bubble key={`m-${x.m.at}-${x.m.role}`} role={x.m.role}>
               {x.m.text}
-              {x.m.redo && x.last && <RedoOffer film={film} redo={x.m.redo} onRedo={onRedo} />}
+              {x.m.redo && x.last && <RedoOffer film={film} redo={x.m.redo} at={x.m.at} onRedo={onRedo} />}
             </Bubble>
           ),
         )}
@@ -590,8 +696,11 @@ function Bubble({ role, children }: { role: FilmChatMessage["role"]; children: R
   );
 }
 
-/** "Make again: Snowy's picture, shot 2's picture and video · 38 credits" */
-function RedoOffer({ film, redo, onRedo }: { film: Film; redo: FilmRedo[]; onRedo: (r: FilmRedo[]) => void }) {
+/**
+ * "Change: shot 2's picture. Make again: shot 2's video · 34 credits". Pictures with a change are edited (the rest of
+ * them kept). Once all of it was started after this message, the button is gone (pressing it again would pay twice).
+ */
+function RedoOffer({ film, redo, at, onRedo }: { film: Film; redo: FilmRedo[]; at: string; onRedo: (r: FilmRedo[]) => void }) {
   const plan = film.plan;
   if (!plan) return null;
   const name = (r: FilmRedo) => {
@@ -600,11 +709,20 @@ function RedoOffer({ film, redo, onRedo }: { film: Film; redo: FilmRedo[]; onRed
     if (film.kind === "image") return plan.shots.length === 1 ? "the picture" : `picture ${n}`;
     return `shot ${n}’s ${r.kind === "frame" ? "picture" : "video"}`;
   };
+  const started = redo.every((r) => film.items.some((i) => i.kind === r.kind && i.target === r.target && Date.parse(i.createdAt) > Date.parse(at)));
+  if (started) return <span className="mt-2 block border-t border-foreground/10 pt-2 text-xs text-muted-foreground">Started: {redo.map(name).join(", ")}.</span>;
+  const changed = redo.filter((r) => r.kind === "frame" && r.change);
+  const again = redo.filter((r) => !(r.kind === "frame" && r.change));
   return (
     <div className="mt-2 flex flex-col gap-1.5 border-t border-foreground/10 pt-2">
-      <span className="text-xs text-muted-foreground">To use this change, make again: {redo.map(name).join(", ")}.</span>
+      {changed.length > 0 && (
+        <span className="text-xs text-muted-foreground">
+          To use this change, change {changed.map(name).join(", ")} (the rest of {changed.length === 1 ? "it" : "them"} stays as it is).
+        </span>
+      )}
+      {again.length > 0 && <span className="text-xs text-muted-foreground">{changed.length ? "Make again" : "To use this change, make again"}: {again.map(name).join(", ")}.</span>}
       <Button size="sm" variant="secondary" className="self-start" onClick={() => onRedo(redo)}>
-        <RefreshCw /> Make these again · {creditsLabel(redoCost(film, redo))}
+        {again.length ? <RefreshCw /> : <Pencil />} {again.length ? "Make these" : changed.length === 1 ? "Change it" : "Change them"} · {creditsLabel(redoCost(film, redo))}
       </Button>
     </div>
   );
@@ -740,6 +858,11 @@ function ShotText({ film, shot, n, compact }: { film: Film; shot: FilmShot; n: n
           <b>Narrator:</b> <i>{shot.narration}</i>
         </p>
       )}
+      {!compact && !!shot.props?.length && (
+        <p className="text-xs text-muted-foreground">
+          <b className="font-medium">Props:</b> {shot.props.map((p) => `${name(p.who)}: ${p.things}`).join(" · ")}
+        </p>
+      )}
       {!compact && shot.continuity && <p className="text-xs text-muted-foreground">Keeps from the shot before: {shot.continuity}</p>}
     </div>
   );
@@ -861,12 +984,18 @@ function ItemsStage({
   onFix,
   fixing,
   onVideoModel,
+  onChange,
   next,
 }: {
   film: Film;
   setFilm: (f: Film) => void;
   kind: "look" | "frame" | "clip";
   intro: string;
+  /**
+   * pictures: change part of one, the rest kept (edit mode); videos: make one again with a change (from the same first
+   * picture). Resolves true when the director answered.
+   */
+  onChange?: (target: string, words: string) => Promise<boolean>;
   /** the videos: switch the video model (e.g. when one is down on kie.ai) */
   onVideoModel?: (model: Film["settings"]["videoModel"]) => void;
   onMake: (targets: string[]) => void;
@@ -925,7 +1054,7 @@ function ItemsStage({
               <ShotText film={film} shot={shotOf(film, t)} n={i + 1} compact />
             </div>
           ) : (
-            <ItemCard key={t} film={film} setFilm={setFilm} kind={kind} target={t} cost={cost(t)} onRedo={() => onMake([t])} onFix={onFix} fixing={fixing}>
+            <ItemCard key={t} film={film} setFilm={setFilm} kind={kind} target={t} cost={cost(t)} onRedo={() => onMake([t])} onFix={onFix} onChange={onChange} fixing={fixing}>
               {kind === "look" ? (
                 <CharacterCard c={plan.characters.find((c) => c.id === t)!} />
               ) : film.kind === "image" ? (
@@ -956,6 +1085,7 @@ function ItemCard({
   cost,
   onRedo,
   onFix,
+  onChange,
   fixing,
   children,
 }: {
@@ -966,10 +1096,23 @@ function ItemCard({
   cost: number;
   onRedo: () => void;
   onFix?: (text: string, fix?: FilmVideoFix) => void;
+  onChange?: (target: string, words: string) => Promise<boolean>;
   fixing?: boolean;
   children: React.ReactNode;
 }) {
   const item = shownItem(film, kind, target);
+  const [changing, setChanging] = useState(false);
+  const [words, setWords] = useState("");
+  // a picture or video made by kie.ai can be changed (a graphic shot is drawn by the app from its words)
+  const canChange = !!onChange && (kind === "frame" || kind === "clip") && item?.status === "done" && item.source === "kie";
+  const video = kind === "clip";
+  const submitChange = async () => {
+    if (!onChange || words.trim().length < 2 || fixing) return;
+    if (await onChange(target, words)) {
+      setWords("");
+      setChanging(false);
+    }
+  };
   const versions = film.items.filter((i) => i.kind === kind && i.target === target && i.status === "done");
   const at = item ? versions.findIndex((v) => v.id === item.id) : -1;
   const choose = async (v: FilmItem | undefined) => {
@@ -1024,18 +1167,135 @@ function ItemCard({
             </a>
           </Button>
         )}
-        <Button size="xs" variant="outline" className="ml-auto" disabled={item?.status === "running" || (kind === "clip" && !frame)} onClick={onRedo}>
-          <RefreshCw /> {item ? "Redo" : "Make"} · {cost > 0 ? creditsLabel(cost) : "free"}
-        </Button>
+        <span className="ml-auto flex items-center gap-1">
+          {canChange && (
+            <Button
+              size="xs"
+              variant={changing ? "secondary" : "outline"}
+              onClick={() => setChanging((v) => !v)}
+              title={video ? "Make this video again with something different; it starts from the same first picture" : "Change part of this picture; everything else in it stays as it is"}
+            >
+              <Pencil /> Change
+            </Button>
+          )}
+          <Button size="xs" variant="outline" disabled={item?.status === "running" || (kind === "clip" && !frame)} onClick={onRedo} title={kind === "frame" && item ? "Draw this picture again from the shot (it will look different)" : undefined}>
+            <RefreshCw /> {item ? "Redo" : "Make"} · {cost > 0 ? creditsLabel(cost) : "free"}
+          </Button>
+        </span>
       </div>
+      {canChange && changing && (
+        <form
+          className="flex flex-col gap-1.5 rounded-md border p-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void submitChange();
+          }}
+        >
+          <Textarea
+            value={words}
+            onChange={(e) => setWords(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void submitChange();
+              }
+            }}
+            rows={2}
+            maxLength={CHANGE_MAX}
+            autoFocus
+            disabled={fixing}
+            placeholder={
+              video
+                ? "What should be different? e.g. Karan waves before he leaves, or Ananya says “Thank you!” instead"
+                : "What should change? e.g. remove the man in the hallway, or move the lamp below the bookshelf"
+            }
+            className="min-h-14 resize-none text-xs"
+          />
+          <span className="text-xs text-muted-foreground">
+            {video
+              ? "The director updates the shot, then the video is made again from the same first picture (the movement comes out a little different each time). If your change needs a different start, you're asked before anything more is spent."
+              : "Only this changes; everything else in the picture stays as it is. The director updates the shot to match."}
+          </span>
+          <span className="flex gap-1">
+            <Button size="xs" type="submit" disabled={fixing || words.trim().length < 2}>
+              {fixing ? <Loader2 className="animate-spin" /> : <Pencil />} Change · {creditsLabel(cost)}
+            </Button>
+            <Button size="xs" type="button" variant="ghost" onClick={() => setChanging(false)}>
+              Cancel
+            </Button>
+          </span>
+        </form>
+      )}
+      {item?.status === "done" && item.editBy === "person" && item.change && <p className="text-xs text-muted-foreground">Changed as you asked: “{item.change}”</p>}
       {/* a graphic shot's words are drawn by the app, exactly as planned: nothing for the checker to compare */}
       {onFix && item?.status === "done" && item.model !== "graphic" && <CheckPanel film={film} item={item} setFilm={setFilm} onFix={onFix} fixing={!!fixing} />}
+      {/* the check before a video: on the storyboard picture, and on the video until it's made */}
+      {onFix && film.kind === "film" && kind === "frame" && item?.status === "done" && <ReadyPanel film={film} item={item} setFilm={setFilm} onFix={onFix} fixing={!!fixing} />}
+      {onFix && kind === "clip" && frame && notReady(frame) && item?.status !== "done" && <ReadyPanel film={film} item={frame} setFilm={setFilm} onFix={onFix} fixing={!!fixing} />}
       {onFix && kind === "clip" && hasProblem(frame) && (
         <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-300">
           <TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> This shot’s storyboard picture has a problem the checker found (go back to the Storyboard step to see it). A video made from it usually keeps it.
         </p>
       )}
       {children}
+    </div>
+  );
+}
+
+/**
+ * The check before a shot's video, on its storyboard picture: the video can work from it (its steps fit the shot's
+ * length and can start from where the picture puts everyone), or what was found, with Fix it / Ignore.
+ */
+function ReadyPanel({ film, item, setFilm, onFix, fixing }: { film: Film; item: FilmItem; setFilm: (f: Film) => void; onFix: (text: string) => void; fixing: boolean }) {
+  const r = item.ready;
+  if (!r || r.status === "skipped") return null;
+  if (r.status === "running")
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <Loader2 className="size-3.5 animate-spin" /> Checking its video can work from this picture…
+      </p>
+    );
+  if (r.status === "passed")
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+        <Clapperboard className="size-3.5 shrink-0" /> Ready for its video: the steps fit and can start from this picture.
+      </p>
+    );
+  if (r.ignored) return <p className="text-xs text-muted-foreground">The warning about its video was ignored.</p>;
+  const ignore = async () => {
+    try {
+      setFilm(await filmsApi.ignoreReady(film.id, item.id));
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">
+      <p className="flex items-center gap-1.5 font-medium">
+        <Clapperboard className="size-3.5 shrink-0" /> Its video probably won’t come out right
+      </p>
+      <ul className="list-disc space-y-0.5 pl-4">
+        {r.issues.map((i) => (
+          <li key={i.check}>
+            <b>{READY_CHECKS[i.check]}:</b> {i.note}
+          </li>
+        ))}
+      </ul>
+      {r.fix && <p className="opacity-80">What would make it work: {r.fix}</p>}
+      <div className="flex flex-wrap gap-1">
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled={fixing}
+          onClick={() => onFix(readyFixMessage(film, [{ target: item.target, ready: r }]))}
+          title="Sends this to the director, who changes the shot so its video can work and offers what to make again"
+        >
+          <WandSparkles /> Fix it
+        </Button>
+        <Button size="xs" variant="ghost" onClick={() => void ignore()} title="The check is wrong: stop showing this">
+          Ignore
+        </Button>
+      </div>
     </div>
   );
 }
@@ -1077,7 +1337,8 @@ function CheckPanel({
         <Loader2 className="size-3.5 animate-spin" /> Checking it against the shot…
       </p>
     );
-  const again = item.basedOn ? " Made again automatically: the first version had a problem." : "";
+  const again =
+    item.editBy === "checker" ? " Changed automatically: the version before had a problem." : item.basedOn && !item.editBy ? " Made again automatically: the first version had a problem." : "";
   if (c.status === "passed")
     return (
       <p className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
@@ -1089,7 +1350,7 @@ function CheckPanel({
     <div className="flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-200">
       <p className="flex items-center gap-1.5 font-medium">
         <TriangleAlert className="size-3.5 shrink-0" /> The checker found {c.issues.length === 1 ? "a problem" : `${c.issues.length} problems`}
-        {item.basedOn ? " (already the second try)" : ""}
+        {item.basedOn && item.editBy !== "person" ? " (already the second try)" : ""}
       </p>
       <ul className="list-disc space-y-0.5 pl-4">
         {c.issues.map((i) => (

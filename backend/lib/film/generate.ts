@@ -13,8 +13,10 @@ import { creditLimitReason } from "@/lib/admin/credits";
 import { createTask, download, KieError, kieCredits, taskInfo, uploadFile } from "@/lib/kie/client";
 import { speak } from "@/lib/voice/tts";
 import { checkItem } from "./check";
+import { framingFor, matchLayout } from "./framing";
 import { GRAPHIC_MODEL, graphicItem } from "./graphic";
 import { PRACTICE_MODEL, practiceItem, practiceMode } from "./practice";
+import { readyAfterPicture } from "./ready-check";
 import {
   addRefused,
   addUsage,
@@ -35,10 +37,11 @@ import {
   usageFeature,
   type FilmItemRow,
 } from "./data";
-import { clipPrompt, frameChains, framePrompt, imagePrompt, latinOnly, lookPrompt, previousInPlace } from "./plan";
+import { clipPrompt, editPrompt, firstInPlace, frameChains, framePrompt, imagePrompt, latinOnly, lookPrompt, previousInPlace } from "./plan";
 import { syncFilmSlidesQuietly } from "./project-link";
 import { failedOnKie, imageRequest, videoRequest, voiceRequest } from "./requests";
 import {
+  CHANGE_MAX,
   creditsLabel,
   estimateCredits,
   IMAGE_MODELS,
@@ -137,11 +140,41 @@ async function checkBalance(credits: number): Promise<number> {
   return balance;
 }
 
+type Edit = { from: string; change: string; match?: string };
+
+/**
+ * The pictures of `jobs` that are changed instead of drawn again (edit mode): a change was asked for (`changes`, by
+ * shot id) and the shot has a picture made by kie.ai to change: the one chosen now. The others are drawn again.
+ * `matches`: the shot whose chosen picture a change copies from ("the same door as shot 1"), by shot id.
+ */
+function editsOf(film: Film, jobs: Job[], changes: Record<string, string> = {}, matches: Record<string, string> = {}): Map<string, Edit> {
+  const chosen = (target: string) => film.items.find((i) => i.kind === "frame" && i.target === target && i.chosen && i.status === "done" && i.source === "kie");
+  const edits = new Map<string, Edit>();
+  for (const j of jobs) {
+    const change = changes[j.target]?.trim().slice(0, CHANGE_MAX);
+    if (j.kind !== "frame" || j.graphic || !change) continue;
+    const from = chosen(j.target);
+    const match = matches[j.target] && matches[j.target] !== j.target ? chosen(matches[j.target]) : undefined;
+    if (from) edits.set(j.target, { from: from.id, change, ...(match ? { match: match.id } : {}) });
+  }
+  return edits;
+}
+
 /**
  * Start making `kind` for `targets`, for `userId` (who pays: their credit limits apply). Returns what was started and
- * its estimated cost. Nothing is started when a credit limit or the balance doesn't cover it.
+ * its estimated cost. Nothing is started when a credit limit or the balance doesn't cover it. `changes`: storyboard
+ * pictures to change instead of drawing them again, with what to change (by shot id; edit mode): the same price; for
+ * videos, the person's words from the Change box (kept to show on the new one). `matches`: the other shot each
+ * picture's change copies from, by shot id.
  */
-export async function startStep(filmId: string, kind: FilmItemKind, targets: string[], userId: string | null): Promise<{ started: number; estimate: number; balance: number | null; skipped: { target: string; why: string }[] }> {
+export async function startStep(
+  filmId: string,
+  kind: FilmItemKind,
+  targets: string[],
+  userId: string | null,
+  changes?: Record<string, string>,
+  matches?: Record<string, string>,
+): Promise<{ started: number; estimate: number; balance: number | null; skipped: { target: string; why: string }[] }> {
   const film = await getFilm(filmId);
   if (!film) throw new FilmError(404, "not_found", "Film not found");
   const jobs = await planStep(film, kind, targets);
@@ -169,8 +202,13 @@ export async function startStep(filmId: string, kind: FilmItemKind, targets: str
   }
   const balance = paid ? await checkBalance(estimate) : null;
 
+  const edits = standIn ? new Map<string, Edit>() : editsOf(film, go, changes, matches);
   const rows: FilmItemRow[] = [];
-  for (const j of go)
+  for (const j of go) {
+    const edit = edits.get(j.target);
+    // a video made again with the person's change (the Change box on it): made from the shot as always (the director
+    // changed it); their words are kept to show on the new video
+    const asked = kind === "clip" && !j.graphic ? (changes?.[j.target]?.trim().slice(0, CHANGE_MAX) ?? "") : "";
     rows.push(
       await insertItem({
         filmId,
@@ -180,17 +218,30 @@ export async function startStep(filmId: string, kind: FilmItemKind, targets: str
         source: paid && !j.graphic ? "kie" : "local",
         model: j.graphic ? GRAPHIC_MODEL : standIn ? PRACTICE_MODEL : modelOf(kind, film.settings),
         credits: standIn || j.graphic ? 0 : j.credits,
+        // the picture a change copies from rides in params until the request is made (params then say what was sent)
+        ...(edit
+          ? { basedOn: edit.from, feedback: edit.change, editBy: "person" as const, ...(edit.match ? { params: { match: edit.match } } : {}) }
+          : asked
+            ? { feedback: asked, editBy: "person" as const }
+            : {}),
       }),
     );
+  }
   // in the background, a few at a time; a shot's frame waits for the frame of the shot before it in the same place
-  // (it continues from that picture), so frames run as chains
+  // (it continues from that picture), so frames run as chains. A picture being changed needs only itself.
+  const changed = rows.filter((r) => r.edit_by);
+  const drawn = rows.filter((r) => !r.edit_by);
+  const one = (r: FilmItemRow) => () => runItem(film, r, userId);
   if (kind === "frame" && film.plan && film.kind === "film") {
-    const byTarget = new Map(rows.map((r) => [r.target, r]));
-    const chains = frameChains(film.plan, rows.map((r) => r.target)).map((ids) => ids.map((id) => byTarget.get(id)!).filter(Boolean));
-    void runAll(chains.map((chain) => async () => {
-      for (const r of chain) await runItem(film, r, userId);
-    }));
-  } else void runAll(rows.map((r) => () => runItem(film, r, userId)));
+    const byTarget = new Map(drawn.map((r) => [r.target, r]));
+    const chains = frameChains(film.plan, drawn.map((r) => r.target)).map((ids) => ids.map((id) => byTarget.get(id)!).filter(Boolean));
+    void runAll([
+      ...changed.map(one),
+      ...chains.map((chain) => async () => {
+        for (const r of chain) await runItem(film, r, userId);
+      }),
+    ]);
+  } else void runAll(rows.map(one));
   return { started: rows.length, estimate, balance, skipped };
 }
 
@@ -247,7 +298,7 @@ async function makeItem(film: Film, row: FilmItemRow, userId: string | null) {
       throw e;
     });
     await updateItem(row.id, { task_id: taskId });
-    await setParams(row.id, req.prompt, req.model, req.input);
+    await setParams(row.id, req.prompt, req.model, req.input, req.framing);
     await addUsage({ ...usage, taskId, credits: Number(row.credits) });
     await finishTask(film.id, { ...row, task_id: taskId }, taskId);
   } finally {
@@ -278,6 +329,8 @@ async function afterMade(film: Film, itemId: string, userId: string | null, auto
     if (auto && v.status === "failed" && row.kind === "frame" && !row.based_on) {
       await retryFrame(film, row, v.fix ?? v.issues.map((i) => i.note).join(" "), userId);
     }
+    // a picture that looks right: can its shot's video work from it? (a warning there before videos are made)
+    if (row.kind === "frame" && v.status !== "failed") await readyAfterPicture(film.id, row.id).catch((e) => console.warn(`[ready] ${row.id}: ${(e as Error).message}`));
   } catch (e) {
     // the checker never breaks making things: the item is just not checked
     await saveCheck(itemId, { status: "skipped", note: `The check couldn't run: ${(e as Error).message}`.slice(0, 300) }).catch(() => undefined);
@@ -287,9 +340,10 @@ async function afterMade(film: Film, itemId: string, userId: string | null, auto
 }
 
 /**
- * A storyboard picture with a problem is made once more (one picture's credits), told what the corrected one must
- * show. Not when a newer version already exists, or the credit limits or the kie.ai balance don't allow it (the
- * reason is shown with the problem). It runs in place, so the next shot in the same place continues from it.
+ * A storyboard picture with a problem is made once more (one picture's credits): the picture is changed to show what
+ * the checker says the corrected one must, everything else in it kept (edit mode). Not when a newer version already
+ * exists, or the credit limits or the kie.ai balance don't allow it (the reason is shown with the problem). It runs in
+ * place, so the next shot in the same place continues from it.
  */
 async function retryFrame(film: Film, row: FilmItemRow, fix: string, userId: string | null) {
   if (await hasNewerVersion(row)) return;
@@ -302,7 +356,7 @@ async function retryFrame(film: Film, row: FilmItemRow, fix: string, userId: str
       () => "the kie.ai balance couldn't be checked.",
     ));
   if (why) return void (await noteCheck(row.id, `Not made again automatically: ${why}`));
-  await noteCheck(row.id, `Made again automatically (${creditsLabel(credits)}).`);
+  await noteCheck(row.id, `Changed automatically to fix this (${creditsLabel(credits)}).`);
   const again = await insertItem({
     filmId: film.id,
     kind: "frame",
@@ -312,7 +366,8 @@ async function retryFrame(film: Film, row: FilmItemRow, fix: string, userId: str
     model: modelOf("frame", film.settings),
     credits,
     basedOn: row.id,
-    feedback: fix.slice(0, 400),
+    feedback: fix.slice(0, CHANGE_MAX),
+    editBy: "checker",
   });
   await runItem(film, again, payer);
 }
@@ -373,12 +428,13 @@ async function criticReason(filmId: string, row: FilmItemRow, file: string, mime
   }
 }
 
-async function setParams(itemId: string, prompt: string, model: string, input: Record<string, unknown>) {
-  await exec(`UPDATE film_items SET prompt = $2, params = $3 WHERE id = $1`, [itemId, prompt, JSON.stringify({ model, input })]);
+/** what an item was made from; `framing`: the part of the scene's first picture it was redrawn from */
+async function setParams(itemId: string, prompt: string, model: string, input: Record<string, unknown>, framing?: Record<string, unknown>) {
+  await exec(`UPDATE film_items SET prompt = $2, params = $3 WHERE id = $1`, [itemId, prompt, JSON.stringify({ model, input, ...(framing ? { framing } : {}) })]);
 }
 
 /** the kie.ai request for an item: its prompt, references and model */
-async function requestFor(film: Film, row: FilmItemRow): Promise<{ model: string; label: string; prompt: string; input: Record<string, unknown> }> {
+async function requestFor(film: Film, row: FilmItemRow): Promise<{ model: string; label: string; prompt: string; input: Record<string, unknown>; framing?: Record<string, unknown> }> {
   const plan = film.plan!;
   const s = film.settings;
   if (row.kind === "look") {
@@ -392,6 +448,34 @@ async function requestFor(film: Film, row: FilmItemRow): Promise<{ model: string
   }
   const shot = plan.shots.find((x) => x.id === row.target);
   if (!shot) throw new FilmError(404, "gone", "This shot is no longer in the shot list.");
+  if (row.kind === "frame" && row.edit_by && row.based_on) {
+    // a picture changed as asked (edit mode): the picture itself first, then the pictures of who is in the shot, for
+    // anyone the change adds or alters
+    const source = await getItem(film.id, row.based_on);
+    if (!source?.file || source.status !== "done") throw new FilmError(409, "no_source", "The picture to change is gone. Use Redo to draw it again.");
+    const refs = [await remoteUrl(film.id, source.id)];
+    // another shot's picture to copy from ("the same door as shot 1"): second
+    const matchId = (row.params as { match?: unknown } | null)?.match;
+    const match = typeof matchId === "string" ? await getItem(film.id, matchId) : null;
+    const matchShot = match?.file && match.status === "done" ? plan.shots.findIndex((x) => x.id === match.target) : -1;
+    if (match && matchShot >= 0) refs.push(await remoteUrl(film.id, match.id));
+    const matchLabel = matchShot < 0 ? undefined : film.kind === "image" ? `picture ${matchShot + 1}` : `shot ${matchShot + 1}`;
+    const refIds: string[] = [];
+    for (const id of shot.cast) {
+      const look = await chosenItem(film.id, "look", id);
+      if (!look || refs.length >= 8) continue;
+      refIds.push(id);
+      refs.push(await remoteUrl(film.id, look.id));
+    }
+    const words = film.kind === "image" && /"[^"]+"|“[^”]+”/.test(shot.action);
+    const prompt = editPrompt(shot, plan.characters, refIds, row.feedback ?? "", { words, match: matchLabel });
+    return {
+      ...imageRequest(s.imageModel, prompt, refs, film.aspect),
+      label: IMAGE_MODELS[s.imageModel].label,
+      prompt,
+      ...(matchLabel ? { framing: { match: match!.id } } : {}),
+    };
+  }
   if (row.kind === "frame" && film.kind === "image") {
     // a picture: made from its description and the pictures of who and what is in it (the team's own photos)
     const refIds: string[] = [];
@@ -406,27 +490,51 @@ async function requestFor(film: Film, row: FilmItemRow): Promise<{ model: string
     return { ...imageRequest(s.imageModel, prompt, refs, film.aspect), label: IMAGE_MODELS[s.imageModel].label, prompt };
   }
   if (row.kind === "frame") {
-    // references: each cast member's chosen picture (in cast order), then the place's, then the previous shot's frame
-    // in the same place, so the room, the light and where things are carry over from shot to shot
+    // the place's floor plan describes its picture (once per picture), so the words and the pictures agree
+    if (shot.place) await matchLayout(film, shot.place);
+    const prev = previousInPlace(plan, shot.id);
+    const prevFrame = prev ? await chosenItem(film.id, "frame", prev.id) : null;
+    const first = firstInPlace(plan, shot.id);
+    const firstFrame = first ? (first.id === prev?.id ? prevFrame : await chosenItem(film.id, "frame", first.id)) : null;
+    // a later shot in a place: the part of the scene's first picture it shows, redrawn with the people changed, so the
+    // furniture can't move (lib/film/framing.ts). Else (it can't be cut from there, or the vision model can't run), the
+    // scene's first picture is a reference: how the place is laid out and who sits where.
+    const tried = firstFrame?.file && firstFrame.source !== "local" ? await framingFor(film, shot, firstFrame, row.id) : null;
+    const framing = tried && "box" in tried ? tried : null;
+    // references: each cast member's chosen picture (in cast order), then the place's (not when its view is cut out of
+    // the first picture: that shows the place), then the cut-out view or the scene's first picture, then the previous
+    // shot's picture in the same place, to continue from (with a cut-out view, only when it isn't the first picture)
+    const withFirst = !framing && !!firstFrame && first?.id !== prev?.id;
+    const withPrev = !!prevFrame && !(framing && prev?.id === first?.id);
+    const room = 8 - (framing || withFirst ? 1 : 0) - (withPrev ? 1 : 0);
     const refIds: string[] = [];
     const refs: string[] = [];
-    for (const id of [...shot.cast, ...(shot.place ? [shot.place] : [])]) {
+    for (const id of [...shot.cast, ...(shot.place && !framing ? [shot.place] : [])]) {
       const look = await chosenItem(film.id, "look", id);
-      if (!look || refs.length >= 7) continue;
+      if (!look || refs.length >= room) continue;
       refIds.push(id);
       refs.push(await remoteUrl(film.id, look.id));
     }
-    const prev = previousInPlace(plan, shot.id);
-    const prevFrame = prev ? await chosenItem(film.id, "frame", prev.id) : null;
-    if (prevFrame) refs.push(await remoteUrl(film.id, prevFrame.id));
+    if (framing) {
+      refs.push(framing.file ? await uploadFile(framing.file, "image/jpeg") : await remoteUrl(film.id, firstFrame!.id));
+      if (framing.file) await fs.promises.rm(framing.file, { force: true });
+    } else if (withFirst) refs.push(await remoteUrl(film.id, firstFrame!.id));
+    if (withPrev) refs.push(await remoteUrl(film.id, prevFrame!.id));
     // made again because the checker found a problem: what the corrected picture must show
-    const prompt = `${framePrompt(film.style, film.aspect, shot, plan.characters, refIds, !!prevFrame)}${row.feedback ? ` Important: ${row.feedback}` : ""}`;
-    return { ...imageRequest(s.imageModel, prompt, refs, film.aspect), label: IMAGE_MODELS[s.imageModel].label, prompt };
+    const scene = framing ? { base: true, previous: withPrev } : { first: withFirst, previous: withPrev };
+    const prompt = `${framePrompt(film.style, film.aspect, shot, plan.characters, refIds, scene)}${row.feedback ? ` Important: ${row.feedback}` : ""}`;
+    return {
+      ...imageRequest(s.imageModel, prompt, refs, film.aspect),
+      label: IMAGE_MODELS[s.imageModel].label,
+      prompt,
+      // what it was cut from, or why it was made from references instead (so a drifting room can be explained)
+      ...(framing ? { framing: { ...framing.box, from: firstFrame!.id, reason: framing.reason } } : tried ? { framing: { skipped: (tried as { skipped: string }).skipped } } : {}),
+    };
   }
   if (row.kind === "clip") {
     const frame = await chosenItem(film.id, "frame", shot.id);
     if (!frame) throw new FilmError(409, "no_frame", "Make and choose this shot's first frame first.");
-    const prompt = clipPrompt(film.style, shot, plan.characters);
+    const prompt = clipPrompt(film.style, shot, plan.characters, plan.language || "English");
     return { ...videoRequest(s.videoModel, prompt, await remoteUrl(film.id, frame.id), shot.seconds, film.aspect), label: VIDEO_MODELS[s.videoModel].label, prompt };
   }
   const text = shot.narration.trim();

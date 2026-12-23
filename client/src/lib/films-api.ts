@@ -1,4 +1,19 @@
-import { styleOf, type Film, type FilmAspect, type FilmItemKind, type FilmKind, type FilmPlan, type FilmSettings, type FilmStage, type FilmStyle, type FilmSummary, type FilmVideoFix } from "@backend/lib/film/types";
+import {
+  styleOf,
+  type Film,
+  type FilmAspect,
+  type FilmItemKind,
+  type FilmKind,
+  type FilmPictureChange,
+  type FilmPlan,
+  type FilmReady,
+  type FilmSettings,
+  type FilmStage,
+  type FilmStyle,
+  type FilmSummary,
+  type FilmVideoChange,
+  type FilmVideoFix,
+} from "@backend/lib/film/types";
 import { json, request } from "@/lib/api";
 
 /** AI films and kie.ai (see backend/app/api/films and backend/app/api/kie) */
@@ -21,6 +36,8 @@ export interface StepEstimate {
   jobs: { kind: FilmItemKind; target: string; credits: number; blocked?: string }[];
   /** a credit limit (set in the admin console) that would stop this, in words; null: none */
   limit: string | null;
+  /** videos, when asked: whether each shot can work from its picture (the check before a video) */
+  ready?: { target: string; ready: FilmReady }[];
 }
 
 export interface StepStarted {
@@ -57,13 +74,30 @@ export const filmsApi = {
 
   /** a message to the AI director: it writes or changes the plan (the app's text model, not kie.ai) */
   /** `fix`: "Fix it" on a shot's video (only the video is made again when its picture is right) */
-  chat: (id: string, message: string, signal?: AbortSignal, fix?: FilmVideoFix) =>
-    request(`/api/films/${id}/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, fix }), signal }).then(json<Film>),
-  estimate: (id: string, kind: FilmItemKind, targets: string[]) => send(`/api/films/${id}/generate`, "POST", { kind, targets, dryRun: true }).then(json<StepEstimate>),
-  generate: (id: string, kind: FilmItemKind, targets: string[]) => send(`/api/films/${id}/generate`, "POST", { kind, targets }).then(json<StepStarted>),
+  /** `picture`: the Change box on a picture (the director changes the shot; the picture is then edited) */
+  /** `video`: the Change box on a video (the director changes the shot; the video is then made again from it) */
+  chat: (id: string, message: string, signal?: AbortSignal, fix?: FilmVideoFix, picture?: FilmPictureChange, video?: FilmVideoChange) =>
+    request(`/api/films/${id}/chat`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ message, fix, picture, video }), signal }).then(json<Film>),
+  /** `ready`: videos: also check each shot can work from its picture first (the vision model, no kie.ai credits) */
+  estimate: (id: string, kind: FilmItemKind, targets: string[], ready?: boolean) =>
+    send(`/api/films/${id}/generate`, "POST", { kind, targets, dryRun: true, ...(ready ? { ready } : {}) }).then(json<StepEstimate>),
+  /**
+   * `changes`: pictures to change instead of drawing them again, with what to change, by shot id (edit mode); for
+   * videos, the person's words from the Change box (shown on the new video).
+   * `matches`: the other shot each change copies from ("the same door as shot 1"), by shot id.
+   */
+  generate: (id: string, kind: FilmItemKind, targets: string[], changes?: Record<string, string>, matches?: Record<string, string>) =>
+    send(`/api/films/${id}/generate`, "POST", {
+      kind,
+      targets,
+      ...(changes && Object.keys(changes).length ? { changes } : {}),
+      ...(matches && Object.keys(matches).length ? { matches } : {}),
+    }).then(json<StepStarted>),
   choose: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { chosen: true }).then(json<Film>),
   /** the checker's warning on this version is wrong: stop showing it */
   ignoreCheck: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { ignoreCheck: true }).then(json<Film>),
+  /** the warning before this shot's video is wrong: stop showing it */
+  ignoreReady: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { ignoreReady: true }).then(json<Film>),
   /** have this storyboard picture / video checked now (the app's vision model, no kie.ai credits) */
   check: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "PATCH", { check: true }).then(json<Film>),
   removeItem: (id: string, item: string) => send(`/api/films/${id}/items/${item}`, "DELETE").then(json<Film>),

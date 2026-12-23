@@ -5,7 +5,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
 import type { Studio } from "@/hooks/use-studio";
-import { VOICES, voiceCoversText, voiceLabel, voiceoverLanguageOk, type VoiceId } from "@backend/lib/voice/voices";
+import { creditsLabel } from "@backend/lib/film/types";
+import { ELEVEN_VOICES, elevenCredits, VOICES, voiceLabel, voiceoverLanguageOk, voiceState, type VoiceEngine, type VoiceSettings } from "@backend/lib/voice/voices";
+
+export { voiceState };
 
 const SPEEDS = [
   { value: "0.9", label: "Slower" },
@@ -13,20 +16,19 @@ const SPEEDS = [
   { value: "1.1", label: "Faster" },
 ];
 
-/** What the slide's recording says about its narration: none, up to date, or made from older words. */
-export function voiceState(
-  spec: { narration?: string; voice?: { text: string; voice: string; speed: number; duration: number; captions?: { text: string }[] } } | null | undefined,
-  settings: { voice: string; speed: number },
-) {
-  if (!spec?.voice) return spec?.narration ? "unrecorded" : "none";
-  if (spec.voice.text !== (spec.narration ?? "").trim() || spec.voice.voice !== settings.voice || spec.voice.speed !== settings.speed || !voiceCoversText(spec.voice)) return "stale";
-  return "ready";
-}
+const ENGINES: { value: VoiceEngine; label: string }[] = [
+  { value: "elevenlabs", label: "ElevenLabs · most natural" },
+  { value: "local", label: "Free voice · made on this server" },
+];
+
+/** a credit estimate, rounded up to a tenth */
+const about = (credits: number) => creditsLabel(Math.max(0.1, Math.ceil(credits * 10) / 10));
 
 /**
- * Rail → Voice: the voiceover for the video (on/off, voice, speed, captions) and for the current slide: its narration,
- * written by the AI and editable, recorded by the local voice model. Remount it (key) when the slide or its saved
- * narration changes, so the text box starts from the saved words.
+ * Rail → Voice: the voiceover for the video (on/off, ElevenLabs or the free voice, voice, speed, captions) and for the
+ * current slide: its narration, written by the AI and editable, recorded by ElevenLabs (the free voice stands in when
+ * it can't) or by the free voice. Remount it (key) when the slide or its saved narration changes, so the text box
+ * starts from the saved words.
  */
 export function VoicePanel({ studio, index }: { studio: Studio; index: number }) {
   const project = studio.project!;
@@ -38,6 +40,8 @@ export function VoicePanel({ studio, index }: { studio: Studio; index: number })
   const state = voiceState(slide?.spec, settings);
   const changed = draft.trim() !== (slide?.spec?.narration ?? "").trim();
   const words = draft.trim() ? draft.trim().split(/\s+/).length : 0;
+  const eleven = settings.engine === "elevenlabs";
+  const recorded = slide?.spec?.voice;
   const audio = slide?.spec?.voice?.src?.startsWith("asset:") ? `/api/projects/${project.id}/media/${slide.spec.voice.src.slice(6)}` : undefined;
 
   if (!english)
@@ -61,18 +65,35 @@ export function VoicePanel({ studio, index }: { studio: Studio; index: number })
               {settings.on ? "Turn off" : "Turn on"}
             </Button>
           </div>
-          <Select value={settings.voice} onValueChange={(v) => studio.setVoiceover({ voice: v as VoiceId })} disabled={busy}>
+          <Select value={settings.engine} onValueChange={(v) => studio.setVoiceover({ engine: v as VoiceEngine })} disabled={busy}>
+            <SelectTrigger size="sm" className="w-full text-xs" aria-label="Who reads it">
+              <SelectValue>{ENGINES.find((e) => e.value === settings.engine)?.label}</SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              {ENGINES.map((e) => (
+                <SelectItem key={e.value} value={e.value} className="text-xs">
+                  {e.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select value={settings.voice} onValueChange={(v) => studio.setVoiceover({ voice: v as VoiceSettings["voice"] })} disabled={busy}>
             <SelectTrigger size="sm" className="w-full text-xs" aria-label="Voice">
               <SelectValue>{voiceLabel(settings.voice)}</SelectValue>
             </SelectTrigger>
             <SelectContent>
-              {VOICES.map((v) => (
+              {(eleven ? ELEVEN_VOICES : VOICES).map((v) => (
                 <SelectItem key={v.id} value={v.id} className="text-xs">
                   {v.name} · {v.accent} {v.gender}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          <p className="text-xs leading-snug text-muted-foreground">
+            {eleven
+              ? "Uses kie.ai credits: about 1 credit for every 90 characters it reads. If ElevenLabs can't record, the free voice reads instead."
+              : "Free: no credits. Sounds less natural than ElevenLabs."}
+          </p>
           <div className="grid grid-cols-2 gap-2">
             <Select value={String(settings.speed)} onValueChange={(v) => studio.setVoiceover({ speed: Number(v) })} disabled={busy}>
               <SelectTrigger size="sm" className="w-full text-xs" aria-label="Speaking speed">
@@ -112,7 +133,7 @@ export function VoicePanel({ studio, index }: { studio: Studio; index: number })
                 What the voice says
               </label>
               <span className={cn("text-xs tabular-nums", words > 60 ? "text-amber-500" : "text-muted-foreground")}>
-                {words} words{words ? ` · ~${Math.max(1, Math.round(words / 2.6))}s` : ""}
+                {words} words{words ? ` · ~${Math.max(1, Math.round(words / 2.6))}s${eleven ? ` · ~${about(elevenCredits(draft))}` : ""}` : ""}
               </span>
             </div>
             <Textarea
@@ -125,7 +146,9 @@ export function VoicePanel({ studio, index }: { studio: Studio; index: number })
               className="resize-none text-sm"
             />
             <p className="text-xs leading-snug text-muted-foreground">
-              {state === "ready" && `Recorded: ${slide.spec.voice!.duration.toFixed(1)}s with ${voiceLabel(slide.spec.voice!.voice)}.`}
+              {state === "ready" && `Recorded: ${recorded!.duration.toFixed(1)}s with ${voiceLabel(recorded!.voice)}.`}
+              {state === "fallback" &&
+                `Read by the free voice (${voiceLabel(recorded!.voice)}): ElevenLabs couldn't record it. ${recorded!.fallback!.reason.replace(/([^.!?])$/, "$1.")} Press Record to try ${recorded!.fallback!.for} again.`}
               {state === "stale" && "The recording is out of date: record it again to match the words, voice and speed."}
               {state === "unrecorded" && (settings.on ? "Not recorded yet." : "Turn voiceover on to record it.")}
               {state === "none" && "No voiceover yet."}

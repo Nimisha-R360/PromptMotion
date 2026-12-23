@@ -118,7 +118,7 @@ Output is **grammar-constrained** (JSON schema → GBNF), so the model can only 
 | `backend/runtime/remocn/*`, `backend/runtime/engines/remocn.ts` | remocn integration: `manifest.json`/`catalog.json` (generated), the React host that renders a component in a Remotion `<Player>` seeked by the master clock, and the adapter that fills props from slide content + theme. |
 | `backend/scripts/remocn-manifest.ts`, `backend/scripts/build-remocn.mjs` | Classify remocn components into slots (title text effects, shader backgrounds, animated-icon decor, full-frame `showcase` scenes) and bundle them into `runtime-dist/remocn/`. |
 | `backend/runtime/onda/` | **Onda** components (installed as source with `npx ondajs add`), the add-on that draws them inside slides with Remotion's `<Thumbnail>` (`addon.tsx`), bundled separately → `runtime-dist/pm-onda.js`. `runtime/cards.ts` maps a slide's words to card and chart props; `runtime/engines/onda.ts` lays Onda text reveals over the slide's text. |
-| `backend/lib/voice/`, `agents/narration.ts` | **Voiceover**: the voice list and settings (`voices.ts`), the local text-to-speech (`tts.ts`: Kokoro through kokoro-js, sentence by sentence, encoded to MP3) and the narration writer (`agents/narration.ts`, one small model call per slide). |
+| `backend/lib/voice/`, `agents/voiceover.ts`, `agents/narration.ts` | **Voiceover**: the voice lists and settings (`voices.ts`), who reads a slide (`agents/voiceover.ts`: ElevenLabs V4 on kie.ai, the free voice standing in when it can't), the free voice and the sentence-by-sentence MP3 both use (`tts.ts`: Kokoro through kokoro-js) and the narration writer (`agents/narration.ts`, one small model call per slide). |
 | `db/migrations/001_init.sql` | `projects`, `slides` (brief, spec, revision history), `messages`, `assets`, `app_settings` (PostgreSQL). |
 | `db/migrations/002_agent_memory.sql`, `agents/memory/` | **Agent memory**: short-term window + rolling summary, long-term memories (pgvector), approve/reject signals, audit log and the job outbox — see `agents/memory/README.md`. |
 
@@ -203,7 +203,21 @@ Open it with **Voiceover** in the slide toolbar under the preview.
 - **Exports** carry the audio inside the HTML (MP3 at 48 kbps: about 0.35 MB a minute). The web page format doesn't
   speak yet.
 
-The voice is [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (82M parameters, Apache-2.0) through
+The voice is **ElevenLabs V4** on kie.ai by default (the same model and voices AI films use), with the kie.ai key from
+the admin console. Each sentence is one request, made three at a time: kie.ai returns no timings, so this is how the
+captions stay exact, and it bills by the character (11.2 credits per 1,000 characters, about 3 credits a slide), so it
+costs the same as one request. The MP3s are decoded with ffmpeg (silence at both ends trimmed, the speed setting applied
+with `atempo`, since V4 has no speed option) and joined like the free voice's. Every request is checked against the
+admin's credit limits and recorded in the admin console's media usage (as audio).
+
+When ElevenLabs can't record (no key, no credits, a credit limit, kie.ai down), the **free voice** reads the slide with
+its closest voice (same accent and gender), the chat says why once, and for the next 10 minutes new recordings go
+straight to the free voice. The Voice panel marks those slides "read by the free voice"; pressing Record on one tries
+ElevenLabs again. The free voice can also be chosen outright (no credits). Videos made before ElevenLabs keep the free
+voice they had until it's switched in the Voice panel. With ElevenLabs, another voice or speed doesn't re-record every
+slide by itself (that costs credits): the slides show they're out of date.
+
+The free voice is [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (82M parameters, Apache-2.0) through
 [kokoro-js](https://www.npmjs.com/package/kokoro-js) on the CPU. Its model (~90 MB) downloads from Hugging Face on
 first use into `backend/data/models/hf`; the voices ship inside kokoro-js. It runs at roughly real time on a 4-core
 laptop (a 12-second narration takes about 12 seconds), one recording at a time. English only: videos in other

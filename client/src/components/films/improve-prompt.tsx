@@ -49,7 +49,7 @@ export function ImprovePrompt({
   };
   const label = busy ? "Improving…" : "Improve";
   const title = ready
-    ? "Rewrite your idea as a fuller request: who it's for, the feel, the length and shape, what we see, the words on screen and how it ends. You can edit it before sending. Costs 1 or 2 cents."
+    ? "Rewrite your idea as a fuller request: who it's for, the feel, the length and shape, what we see (who is in it and what they hold), the words on screen and how it ends. You can edit it before sending. Costs 1 or 2 cents."
     : "Type your idea first, then improve it";
   return (
     <button

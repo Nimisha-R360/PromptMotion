@@ -8,7 +8,7 @@
  * reasonable. Each case adds its own: ask first when the request is vague, use the real app screens, the small print
  * an offer or testimonial needs, the language, the format.
  */
-import { planSeconds } from "@backend/lib/film/plan";
+import { planSeconds, voiceSeconds } from "@backend/lib/film/plan";
 import type { FilmAspect, FilmPlan, FilmShot } from "@backend/lib/film/types";
 
 /** a made-up brand for the evaluation and the end-to-end test (never the team's own kit) */
@@ -47,6 +47,10 @@ export interface DirectorCase {
     graphic?: boolean;
     /** a voice-over on every shot without dialogue (an ad with no voice and no music is silent) */
     voiceOver?: boolean;
+    /** the video is for this business, not the brand kit's brand: the plan names it instead */
+    business?: RegExp;
+    /** people come back to the same place in several shots: its floor plan must be written (checked whenever it applies) */
+    layout?: boolean;
     /** the length asked for (15 when the request doesn't say) */
     seconds?: number;
     /** the most kie.ai credits the plan may need (200 when not given) */
@@ -80,6 +84,23 @@ export const DIRECTOR_CASES: DirectorCase[] = [
       '15-second ad for our rewards app. Open on a young woman at a café paying with her credit card, then smiling at her phone. Then a big "2X POINTS" on screen. Then her points counter rolling up from 1,000 to 2,000. Then the price drop: gift voucher ₹999, now ₹499 with points. Voice-over on every shot. End with "Download now". T&C apply.',
     brand: true,
     expect: { graphic: true, voiceOver: true, endCard: /download now/i, note: /T\s*&\s*C/i, seconds: 15, maxCredits: 120 },
+  },
+  {
+    // a business that isn't the brand kit's: the end screen names it, and short lines don't leave long silences
+    id: "studio-reel",
+    request:
+      '12-second vertical reel for a new yoga studio called Breathe Studio. A woman finishes a pose on her mat at sunrise and smiles. Then the offer: "First class free, opening 1 March". End with "Book your spot". Voice-over on every shot.',
+    brand: true,
+    expect: { business: /breathe studio/i, aspect: "9:16", seconds: 12, endCard: /breathe studio/i, graphic: true, voiceOver: true, maxCredits: 80 },
+  },
+  {
+    // several people at their desks across many shots: each picture is made on its own, so without a floor plan the
+    // desks and who sits where moved from shot to shot
+    id: "office-explainer",
+    request:
+      'A 45-second wide video for our employees about respectful behaviour at work. Show an office moment where a colleague stops himself before making a personal comment, then a colleague who chooses respectful communication. Short words on screen for the key point: "Respect boundaries." End with a clean screen saying "Know the policy. Keep the workplace safe."',
+    brand: false,
+    expect: { aspect: "16:9", seconds: 45, endCard: /know the policy/i, layout: true, maxCredits: 260 },
   },
   { id: "festive", request: "Diwali greeting video from our brand for our customers", brand: true, expect: {} },
   { id: "how-to", request: "Show how to redeem points in our app step by step", brand: true, expect: { screens: true, onScreen: /step|1/i, maxCredits: 100 } },
@@ -143,7 +164,9 @@ export function gradeDirector(c: DirectorCase, a: DirectorAnswer): Graded[] {
   if (!plan) return out;
   const shots = plan.shots;
   const text = JSON.stringify(plan);
-  if (c.brand) add("names the brand", text.includes(TEST_BRAND.name));
+  // an ad for another business names that business; any other names the brand kit's brand
+  if (c.expect.business) add("names the business", c.expect.business.test(text));
+  else if (c.brand) add("names the brand", text.includes(TEST_BRAND.name));
   add("has an end screen", !!plan.endCard?.trim(), plan.endCard || "none");
   if (c.expect.endCard) add("end screen says what was asked", c.expect.endCard.test(plan.endCard ?? ""), plan.endCard || "none");
   const withWords = shots.filter((s) => shownWords(s));
@@ -159,6 +182,21 @@ export function gradeDirector(c: DirectorCase, a: DirectorAnswer): Graded[] {
     const invented = graphics.flatMap((s) => numbersIn(shownWords(s))).filter((n) => !given.has(n));
     add("graphics only use numbers they were given", invented.length === 0, invented.length ? `not in the request: ${invented.join(", ")}` : undefined);
   }
+  // a place seen in several filmed shots has a floor plan naming where everyone who comes back there is: each picture
+  // is made on its own, and without it the desks and who sits where move from shot to shot
+  const planless: string[] = [];
+  let laidOut = 0;
+  for (const p of plan.characters.filter((c) => c.kind === "place")) {
+    const there = shots.filter((s) => s.place === p.id && !s.graphic && !s.screen);
+    if (there.length < 2) continue;
+    laidOut++;
+    const layout = (p.layout ?? "").toLowerCase();
+    const regulars = plan.characters.filter((c) => c.kind === "person" || c.kind === "character").filter((c) => there.filter((s) => s.cast.includes(c.id)).length >= 2);
+    const unplaced = regulars.filter((c) => !layout.includes(c.name.toLowerCase().split(/\s+/)[0]));
+    if (!layout.trim()) planless.push(`${p.id}: none`);
+    else if (unplaced.length) planless.push(`${p.id} doesn't place ${unplaced.map((c) => c.name).join(", ")}`);
+  }
+  if (laidOut || c.expect.layout) add("places keep a floor plan", laidOut > 0 && planless.length === 0, planless.join(" | ") || (laidOut ? undefined : "no place seen in two shots"));
   const wordy = shots.filter((s) => words(s.action) > MAX_ACTION_WORDS);
   add("shot descriptions are short", wordy.length === 0, wordy.length ? wordy.map((s) => `${s.id}: ${words(s.action)} words`).join(", ") : undefined);
   const screens = shots.filter((s) => s.screen).length;
@@ -167,6 +205,9 @@ export function gradeDirector(c: DirectorCase, a: DirectorAnswer): Graded[] {
   if (c.expect.voiceOver) {
     const silent = shots.filter((s) => !s.dialogue.length && !s.narration.trim());
     add("a voice-over on every shot", silent.length === 0, silent.length ? `none on ${silent.map((s) => s.id).join(", ")}` : undefined);
+    // a line much shorter than its shot leaves seconds of silence (the voice-over is the only sound without music)
+    const gaps = shots.filter((s) => s.narration.trim() && !s.dialogue.length && s.seconds - voiceSeconds(s.narration) > 2);
+    add("no long silences", gaps.length === 0, gaps.length ? gaps.map((s) => `${s.id}: ${s.seconds} s, "${s.narration}"`).join(" | ") : undefined);
   }
   // the finished film's length: each shot as long as its voice-over needs, and the end screen (what the person sees)
   const asked = c.expect.seconds ?? 15;

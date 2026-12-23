@@ -18,7 +18,7 @@ const Body = z.object({
   rewrite: z.boolean().optional(),
 });
 
-/** Make voiceovers (write narration with the AI where missing, record it with the local voice) — streamed as SSE. */
+/** Make voiceovers (write narration with the AI where missing, record it with ElevenLabs or the free voice) — streamed as SSE. */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   // API layer: an owned project is only for its owner (lib/access.ts)
@@ -48,7 +48,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     try {
       await job.run(async () => {
         await trackPrompt(id, async () => {
-          if (index != null) await voiceSlide(id, index, r, { rewrite });
+          // one slide: Record was pressed on it, so ElevenLabs is asked again even if it failed a moment ago
+          if (index != null) await voiceSlide(id, index, r, { rewrite, retry: true });
           else await voiceVideo(id, r);
         });
         send("done", await getProject(id));

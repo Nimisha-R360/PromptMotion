@@ -636,14 +636,21 @@ export function useStudio() {
     [project],
   );
 
-  /** Voiceover settings. Switching it on records every designed slide right away. */
+  /**
+   * Voiceover settings. Switching it on records every designed slide right away; so does another free voice or speed.
+   * Another ElevenLabs voice or speed costs credits: the slides show they're out of date, and "Make or update every
+   * slide's voiceover" records them.
+   */
   const setVoiceover = useCallback(
     async (patch: Partial<VoiceSettings>) => {
       if (!project) return;
       try {
         const p = await api.patch(project.id, { voiceover: patch });
         setProject(p);
-        const changed = patch.on || (p.voiceover.on && (patch.voice !== undefined || patch.speed !== undefined));
+        const other = patch.voice !== undefined || patch.speed !== undefined || patch.engine !== undefined;
+        const changed = patch.on || (p.voiceover.on && other && p.voiceover.engine === "local");
+        if (p.voiceover.on && other && p.voiceover.engine === "elevenlabs" && p.slides.some((s) => s.spec?.voice))
+          toast.info("Recordings made with another voice or speed are now out of date. Record them again in the Voice panel (ElevenLabs uses a few credits a slide).");
         if (changed && p.slides.some((s) => s.spec)) await makeVoiceover();
       } catch (e) {
         toast.error((e as Error).message);

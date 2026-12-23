@@ -30,7 +30,9 @@ export async function buildVideoSpec(
   const voice = project.voiceover.on && format === "video";
   // an AI film shot's narration is part of the shot (lib/film/project-link.ts): it plays even with the voiceover off
   const speaks = (s: (typeof pick)[number]) => voice || (!!s.brief.film && format === "video");
-  const slides = await Promise.all(pick.map((s) => resolveAssets(speaks(s) ? s.spec! : { ...s.spec!, voice: undefined }, project.id, { linkVideo: opts.linkVideo })));
+  // why the free voice stood in for ElevenLabs is for the Studio only: not part of an exported page
+  const spoken = (spec: NonNullable<(typeof pick)[number]["spec"]>) => (spec.voice?.fallback ? { ...spec, voice: { ...spec.voice, fallback: undefined } } : spec);
+  const slides = await Promise.all(pick.map((s) => resolveAssets(speaks(s) ? spoken(s.spec!) : { ...s.spec!, voice: undefined }, project.id, { linkVideo: opts.linkVideo })));
   const focus = scope === "slide" || format === "web" ? pick.findIndex((s) => s.index === index) : undefined;
   return {
     format,

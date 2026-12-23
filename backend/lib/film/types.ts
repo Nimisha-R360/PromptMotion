@@ -44,6 +44,16 @@ export interface FilmCharacter {
   look: string;
   /** how it sounds when it speaks on screen, e.g. "a playful little boy, about 6 years old" ("" = doesn't speak) */
   voice: string;
+  /**
+   * a place: its floor plan, kept in every shot there: where the furniture is and whose desk, seat or spot is which,
+   * by name, from things that don't move (windows, door, back wall). Missing: none written (plans made before it).
+   */
+  layout?: string;
+  /**
+   * a place: the id of its picture the floor plan was rewritten from (the director writes the plan before the picture
+   * exists; lib/film/framing.ts makes it describe the picture). Missing or another id: not matched to its picture yet.
+   */
+  layoutFrom?: string;
 }
 
 /** a line spoken on screen by a character (the video model makes the voice and moves the lips) */
@@ -79,6 +89,22 @@ export interface FilmShot {
   screen?: string;
   /** an animated graphic the app makes itself instead of a filmed shot (free, sharp words and numbers); missing: filmed */
   graphic?: FilmGraphic;
+  /**
+   * what each person has at the shot's first moment, in their hands and on their own desk or table, counted ("1
+   * laptop, 1 phone in his right hand"): the picture and the video are told exactly these, and the checker counts them
+   * (video models add pens, drop folders and have people type with no laptop). Missing or empty: not listed.
+   */
+  props?: FilmProp[];
+}
+
+export interface FilmProp {
+  /** a person's or character's id; or the shot's place: the things on its tables and shelves that are nobody's own */
+  who: string;
+  /**
+   * their things, comma-separated, each with how many: "1 laptop, 1 phone in his right hand, 1 notebook"; a container
+   * with what starts in it: "1 plain brown box with 1 card inside"
+   */
+  things: string;
 }
 
 // ───────────── graphic shots (lib/film/graphic.ts makes them, free) ─────────────
@@ -156,8 +182,20 @@ export interface FilmItem {
   finishedAt: string | null;
   /** the checker's verdict on a storyboard picture or video (null: not checked: uploads, voices, older versions) */
   check: FilmCheck | null;
-  /** this version was made again automatically from that one, which had a problem */
+  /** this version was made from that one: changed as asked (editBy), or made again automatically (it had a problem) */
   basedOn: string | null;
+  /**
+   * a picture changed instead of drawn again (everything else in it kept): asked for by the person or the checker; a
+   * video made again with the person's change (the Change box on it: "person")
+   */
+  editBy: "person" | "checker" | null;
+  /** an edit, or a video made again with a change: what was asked to change */
+  change?: string;
+  /**
+   * a storyboard picture: can its shot's video work from it, as the shot is now (null: not looked at yet, or the shot
+   * changed since)
+   */
+  ready: FilmReady | null;
 }
 
 // ───────────── the checker ─────────────
@@ -167,16 +205,47 @@ export const CHECKS = {
   people: "People",
   things: "Objects",
   positions: "Positions",
+  solid: "Physics",
   no_text: "Text",
   action_once: "Repeated action",
   objects_stable: "Objects change",
   one_shot: "Cuts",
+  props: "Props",
+  headcount: "Doubled or extra person",
+  story: "What happens",
 } as const;
 export type FilmCheckId = keyof typeof CHECKS;
-/** a storyboard picture: who and what is there, where, and no text */
-export const FRAME_CHECKS: FilmCheckId[] = ["people", "things", "positions", "no_text"];
-/** a video: the same, plus each action once, objects that stay the same, one continuous shot */
-export const CLIP_CHECKS: FilmCheckId[] = [...FRAME_CHECKS, "action_once", "objects_stable", "one_shot"];
+/** a storyboard picture: who and what is there, where, nothing physically impossible, no text, and each person's things as listed */
+export const FRAME_CHECKS: FilmCheckId[] = ["people", "things", "positions", "solid", "no_text", "props"];
+/**
+ * a video: the same, plus each action once, objects that stay the same, one continuous shot, each person's things
+ * staying as they started (and nobody miming with a thing that isn't there), nobody doubled or extra, and what happens
+ * following the shot step by step (who goes where, nothing moving by itself)
+ */
+export const CLIP_CHECKS: FilmCheckId[] = [...FRAME_CHECKS, "action_once", "objects_stable", "one_shot", "headcount", "story"];
+
+/**
+ * Before a shot's video is made (it costs far more than its picture): can it work? Timing: its steps and lines fit its
+ * length at a natural pace. First picture: each step can come out right from where the picture puts everyone.
+ */
+export const READY_CHECKS = { pace: "Timing", start: "First picture" } as const;
+export type FilmReadyId = keyof typeof READY_CHECKS;
+
+export interface FilmReady {
+  status: "running" | "passed" | "failed" | "skipped";
+  issues: { check: FilmReadyId; note: string }[];
+  /** failed: what would make it work */
+  fix: string | null;
+  /** skipped: why it couldn't be looked at */
+  note: string | null;
+  /** the person decided the warning is wrong */
+  ignored: boolean;
+  /** the action's steps as the checker read them, with how long each takes */
+  steps: string[];
+}
+
+/** a shot whose video probably won't work, and the person hasn't dismissed the warning */
+export const notReady = (i: Pick<FilmItem, "ready"> | undefined) => i?.ready?.status === "failed" && !i.ready.ignored;
 
 export interface FilmCheckIssue {
   check: FilmCheckId;
@@ -199,6 +268,23 @@ export interface FilmVideoFix {
   kind: "clip";
   target: string;
 }
+
+/**
+ * The Change box on a storyboard picture (or a picture of a set): the person's words go to the director, who changes
+ * the shot to match and says what to change in the picture; the picture is then edited, not drawn again.
+ */
+export interface FilmPictureChange {
+  target: string;
+  /** the person's words in the Change box */
+  change: string;
+}
+
+/**
+ * The Change box on a shot's video: the person's words go to the director, who changes the shot to match. A video can't
+ * be edited, so it is made again from the shot's first picture, which is changed first only when the change touches
+ * how the shot starts (the app asks before that extra cost).
+ */
+export type FilmVideoChange = FilmPictureChange;
 
 /** a storyboard picture that's right: it passed the check, or the person decided the warning is wrong */
 export const pictureIsRight = (i: Pick<FilmItem, "check"> | undefined) => i?.check?.status === "passed" || (i?.check?.status === "failed" && i.check.ignored);
@@ -243,11 +329,22 @@ export type FilmStage = (typeof FILM_STAGES)[number];
 export const IMAGE_STAGES = ["plan", "frames"] as const satisfies readonly FilmStage[];
 export const stagesOf = (kind: FilmKind): readonly FilmStage[] => (kind === "image" ? IMAGE_STAGES : FILM_STAGES);
 
-/** what the AI director may suggest making again after a change (the app asks before spending) */
+/**
+ * What the AI director may suggest making again after a change (the app asks before spending). `change`: a storyboard
+ * picture (or a picture of a set) that was made is changed, not drawn again: what to change in it, e.g. "add Mr. Rao
+ * on the right seat of the sofa". Everything else in the picture stays as it is. For a "clip": the person's words from
+ * the Change box on its video, shown on the new one (it is made again from the shot, as always).
+ */
 export interface FilmRedo {
   kind: "look" | "frame" | "clip";
   target: string;
+  change?: string;
+  /** with a change: the shot whose picture it copies from ("the same door as shot 1"), shown to the picture editor */
+  match?: string;
 }
+
+/** how long a change to a picture may be, in characters (the Change box, the director's redo, the checker's fix) */
+export const CHANGE_MAX = 600;
 
 export interface FilmChatMessage {
   role: "user" | "assistant";

@@ -191,10 +191,13 @@ export interface SlideVoice {
   duration: number;
   /** the narration it was made from (the slide's `narration` differs when the audio is out of date) */
   text: string;
+  /** the voice that read it: an ElevenLabs voice name or a free voice id (lib/voice/voices.ts) */
   voice: string;
   speed: number;
   /** one caption per sentence, in seconds from the start of the audio */
   captions: { text: string; start: number; end: number }[];
+  /** the free voice read it because ElevenLabs couldn't: the ElevenLabs voice it stands in for, and why */
+  fallback?: { for: string; reason: string };
 }
 
 export interface VideoSpec {
