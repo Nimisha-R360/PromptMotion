@@ -46,8 +46,8 @@ export function useFilm(filmId: string, onKie: (s: KieStatus) => void) {
     filmsApi.get(filmId).then(setFilm, (e) => toast.error((e as Error).message));
   }, [filmId]);
 
-  // while anything is being made or checked, look again every few seconds
-  const running = film?.items.some((i) => i.status === "running" || i.check?.status === "running") ?? false;
+  // while anything is being made or checked (an item, or a whole phase by the continuity tool), look again every few seconds
+  const running = (film?.items.some((i) => i.status === "running" || i.check?.status === "running") || film?.continuity?.some((c) => c.status === "running")) ?? false;
   useEffect(() => {
     if (!running) return;
     const t = setInterval(() => void load(), 3000);

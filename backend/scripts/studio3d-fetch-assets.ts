@@ -131,6 +131,20 @@ export function gltfSize(g: Gltf): [number, number, number] | null {
 
 // ───────────── selection ─────────────
 
+/** picked by hand on top of the varied set: what homes, gardens and streets need, so scenes aren't built from boxes */
+const WANTED = `ArmChair_01 ClassicConsole_01 ClassicNightstand_01 CoffeeTable_01 GothicBed_01 GothicCabinet_01 GothicCommode_01 GreenChair_01 Ottoman_01 Rockingchair_01 SchoolChair_01
+SchoolDesk_01 Sofa_01 WoodenChair_01 WoodenTable_01 WoodenTable_02 WoodenTable_03 chinese_armchair chinese_commode coffee_table_round_01 dining_chair_02 dining_table drawer_cabinet gallinera_chair
+gallinera_table industrial_coffee_table mid_century_lounge_chair modern_arm_chair_01 modern_coffee_table_01 modern_coffee_table_02 modern_wooden_cabinet modular_street_seating
+outdoor_table_chair_set_01 painted_wooden_cabinet painted_wooden_cabinet_02 painted_wooden_chair_02 painted_wooden_sofa plastic_monobloc_chair_01 round_wooden_table_01 round_wooden_table_02
+side_table_01 side_table_tall_01 small_wooden_table_01 sofa_02 sofa_03 steel_frame_shelves_01 vintage_cabinet_01 vintage_day_bed vintage_wooden_drawer_01 wooden_bookshelf_worn
+wooden_display_shelves_01 wooden_picnic_table metal_office_desk metal_stool_01 Chandelier_01 Chandelier_02 Chandelier_03 desk_lamp_arm_01 industrial_wall_sconce street_lamp_01 street_lamp_02
+Lantern_01 wooden_lantern_01 caged_hanging_light industrial_pipe_lamp antique_ceramic_vase_01 brass_candleholders brass_vase_01 brass_vase_02 chess_set concrete_cat_statue
+fancy_picture_frame_02 garden_gnome hanging_picture_frame_02 horse_statue_01 lion_head mantel_clock_01 marble_bust_01 gothic_statue ornate_mirror_01 planter_box_01 planter_box_02 planter_box_03
+potted_plant_01 potted_plant_02 potted_plant_04 throw_pillows_01 vintage_grandfather_clock_01 vintage_suitcase alarm_clock_01 book_encyclopedia_set_01 decorative_book_set_01 brass_pan_01
+brass_pot_01 pot_enamel_01 metal_jug jug_01 wooden_bowl_01 wooden_bowl_02 bananas wine_bottles_01 vintage_electric_kettle wicker_basket_01 wicker_basket_02 wine_barrel_01 wooden_crate_01
+wooden_crate_02 wooden_barrels_01 treasure_chest wooden_bucket_01 watering_can_metal_01 garden_sprinkler_01 cardboard_box_01 fire_hydrant metal_trash_can shrub_02 shrub_04 periwinkle_plant
+flower_ursinia nettle_plant wild_rooibos_bush tree_stump_01 namaqualand_boulder_04 namaqualand_stones_01 rock_moss_set_01 stone_01 barrel_stove old_military_crate`.split(/\s+/);
+
 /** a varied set: round-robin over categories, lighter models first */
 function pick(all: Record<string, PhAsset>, count: number): string[] {
   const groups = new Map<string, string[]>();
@@ -158,7 +172,7 @@ function pick(all: Record<string, PhAsset>, count: number): string[] {
 
 async function main() {
   const all = await getJson<Record<string, PhAsset>>(`${API}/assets?type=models`);
-  const ids = pick(all, COUNT);
+  const ids = [...new Set([...pick(all, COUNT), ...WANTED.filter((id) => all[id])])];
   console.log(`Poly Haven: ${Object.keys(all).length} models, picked ${ids.length}`);
   const index: Asset3d[] = [];
   let next = 0;

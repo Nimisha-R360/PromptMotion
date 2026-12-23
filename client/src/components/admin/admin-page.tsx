@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Boxes, Gauge, KeyRound, LayoutDashboard, Loader2, Lock, LogOut, Mail, RefreshCw, ShieldAlert, UserCog, Users, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Boxes, Gauge, KeyRound, LayoutDashboard, Loader2, Lock, LogOut, Mail, RefreshCw, ShieldAlert, UserCog, Users, Workflow, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
@@ -11,17 +11,19 @@ import { LimitsTab } from "./limits";
 import { ModelsTab } from "./models";
 import { KeysTab } from "./keys";
 import { UsersTab } from "./users";
+import { AgentsTab } from "./agents";
 import { AdminsTab, ChangePasswordForm, PASSWORD_RULE } from "./admins";
 import { CreditLimitsPanel, creditLimitsReached } from "./credits";
 import { timeAgo } from "./parts";
 
-type Tab = "overview" | "users" | "limits" | "models" | "keys" | "admins";
+type Tab = "overview" | "users" | "limits" | "models" | "keys" | "agents" | "admins";
 const TABS: { id: Tab; label: string; icon: LucideIcon; title: string; description: string }[] = [
   { id: "overview", label: "Overview", icon: LayoutDashboard, title: "Overview", description: "What AI text, pictures and videos cost across the whole site." },
   { id: "users", label: "Users", icon: Users, title: "Users", description: "Token usage per user: today, this month and over time, and what it went to." },
   { id: "limits", label: "Limits", icon: Gauge, title: "Limits", description: "Cap the kie.ai credits and the AI text tokens used per day or per month." },
   { id: "models", label: "Models", icon: Boxes, title: "Models", description: "The language, image and video models the site offers, and their prices." },
   { id: "keys", label: "API keys", icon: KeyRound, title: "API keys", description: "Provider keys and the model the agents run on." },
+  { id: "agents", label: "Agents", icon: Workflow, title: "Agents", description: "How the agents hand work to each other, and the model each one runs on. Edit an agent to give it its own model." },
   { id: "admins", label: "Admins", icon: UserCog, title: "Admins", description: "Who can sign in to this console, and your own password." },
 ];
 
@@ -297,6 +299,8 @@ function Console({ email, canChangePassword, onExit, onSignOut, onExpired }: { e
                 <LimitsTab limits={overview.limits} models={models} usedModels={usedModels} onChange={() => void load()} />
               </section>
             </div>
+          ) : tab === "agents" ? (
+            <AgentsTab refreshKey={loadedAt} />
           ) : tab === "admins" ? (
             <AdminsTab me={email} canChangePassword={canChangePassword} onExpired={onExpired} />
           ) : tab === "models" ? (

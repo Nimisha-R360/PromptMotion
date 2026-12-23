@@ -1,0 +1,23 @@
+/* 3D Studio · the game's own look: used in the editor, on the play page and in downloaded builds (no Tailwind there) */
+.g3d { position: absolute; inset: 0; overflow: hidden; background: #0b0d12; color: #fff; font: 500 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; user-select: none; -webkit-user-select: none; touch-action: none; }
+.g3d canvas { display: block; outline: none; }
+.g3d button { font: inherit; color: inherit; cursor: pointer; }
+.g3d button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.g3d-hud { position: absolute; inset: 0; pointer-events: none; text-shadow: 0 1px 3px rgb(0 0 0 / 0.7); }
+.g3d-stats { position: absolute; top: 14px; left: 16px; display: flex; gap: 18px; font-variant-numeric: tabular-nums; font-size: 16px; }
+.g3d-aim { position: absolute; top: 50%; left: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: rgb(255 255 255 / 0.85); box-shadow: 0 0 0 1px rgb(0 0 0 / 0.4); }
+.g3d-message { position: absolute; top: 20%; left: 50%; transform: translateX(-50%); max-width: min(560px, 86%); padding: 10px 16px; border-radius: 10px; background: rgb(0 0 0 / 0.62); text-align: center; font-size: 16px; white-space: pre-wrap; }
+.g3d-prompt { position: absolute; top: 58%; left: 50%; transform: translateX(-50%); padding: 6px 12px; border-radius: 8px; background: rgb(0 0 0 / 0.62); }
+.g3d-prompt kbd { display: inline-block; min-width: 20px; margin-right: 6px; padding: 0 5px; border: 1px solid rgb(255 255 255 / 0.5); border-radius: 4px; text-align: center; font: inherit; }
+.g3d-cover { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; background: rgb(6 8 12 / 0.55); text-align: center; }
+.g3d-cover h1 { margin: 0; font-size: clamp(22px, 4vw, 34px); font-weight: 650; letter-spacing: -0.01em; }
+.g3d-cover p { margin: 0; max-width: 480px; color: rgb(255 255 255 / 0.8); white-space: pre-wrap; }
+.g3d-cover button { padding: 11px 26px; border: 0; border-radius: 10px; background: #fff; color: #11141a; font-size: 16px; font-weight: 600; }
+.g3d-cover button:hover { background: #e6e9ef; }
+.g3d-cover .g3d-quiet { padding: 6px 12px; background: transparent; color: rgb(255 255 255 / 0.8); font-size: 14px; font-weight: 500; }
+.g3d-cover .g3d-quiet:hover { background: rgb(255 255 255 / 0.12); }
+.g3d-stick { position: absolute; bottom: 26px; left: 26px; width: 120px; height: 120px; border-radius: 50%; background: rgb(255 255 255 / 0.12); border: 1px solid rgb(255 255 255 / 0.25); }
+.g3d-stick i { position: absolute; top: 50%; left: 50%; width: 52px; height: 52px; margin: -26px; border-radius: 50%; background: rgb(255 255 255 / 0.4); }
+.g3d-keys { position: absolute; right: 26px; bottom: 30px; display: flex; align-items: flex-end; gap: 12px; }
+.g3d-keys button { width: 64px; height: 64px; border-radius: 50%; border: 1px solid rgb(255 255 255 / 0.3); background: rgb(255 255 255 / 0.16); }
+.g3d-look { position: absolute; inset: 0; }

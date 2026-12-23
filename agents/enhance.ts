@@ -75,7 +75,7 @@ export async function enhancePrompt(input: EnhanceInput, signal?: AbortSignal): 
     .join("\n\n");
   // the app's main text model: the cheaper one kept missing the rules (the wrong shape, half-English Hindi, an end
   // screen on a picture); this is 1 or 2 cents
-  const raw = await chatJson<{ brief?: unknown }>({ purpose: "film", system: SYSTEM, user, schema: SCHEMA, maxTokens: 800, temperature: 0.4, signal });
+  const raw = await chatJson<{ brief?: unknown }>({ purpose: "film", agent: "improve", system: SYSTEM, user, schema: SCHEMA, maxTokens: 800, temperature: 0.4, signal });
   return cleanBrief(raw.brief, input.text);
 }
 

@@ -193,7 +193,8 @@ export function FilmChat({
       queue.current = [];
     }
   };
-  const running = film?.items.some((i) => i.status === "running") ?? false;
+  // the continuity tool looking at a whole phase (and making flagged shots again) counts as making: the next phase waits
+  const running = (film?.items.some((i) => i.status === "running") || film?.continuity?.some((c) => c.status === "running" && c.phase !== "final")) ?? false;
   useEffect(() => {
     if (!film || running || (!current.current && !queue.current.length)) return;
     void advance(film);
@@ -244,6 +245,7 @@ export function FilmChat({
       </header>
       <KieBudget status={kie} onChange={onKie} compact />
       <Stepper film={film} onGo={(stage) => void save({ stage })} />
+      {!image && <ContinuityLine film={film} />}
 
       <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[minmax(320px,400px)_minmax(0,1fr)]">
         <ChatPanel
@@ -434,6 +436,36 @@ function shownItem(film: Film, kind: FilmItemKind, target: string): FilmItem | u
 }
 
 // ───────────── header: the steps ─────────────
+
+const CONTINUITY_PHASE = { frame: "Storyboard", clip: "Videos", final: "Finished film" } as const;
+
+/**
+ * The continuity tool's latest look (lib/film/continuity.ts): the same people and objects from shot to shot. While a
+ * phase is being looked at (or flagged shots made again) the next phase waits; afterwards it says how it went.
+ */
+function ContinuityLine({ film }: { film: Film }) {
+  const order = { frame: 0, clip: 1, final: 2 } as const;
+  const c = [...(film.continuity ?? [])].sort((a, b) => order[b.phase] - order[a.phase] || b.createdAt.localeCompare(a.createdAt))[0];
+  if (!c) return null;
+  const phase = CONTINUITY_PHASE[c.phase];
+  const shots = (n: number) => `${n} shot${n === 1 ? "" : "s"}`;
+  const [Icon, tone, text] =
+    c.status === "running"
+      ? [Loader2, "text-muted-foreground", c.round > 1 && c.note ? `${phase}: ${c.note}` : `${phase}: checking that characters and objects match from shot to shot…`]
+      : c.status === "passed"
+        ? [CircleCheck, "text-emerald-600 dark:text-emerald-400", `${phase}: characters and objects match from shot to shot.`]
+        : c.status === "fixed"
+          ? [CircleCheck, "text-emerald-600 dark:text-emerald-400", `${phase}: ${shots(c.issues.length)} made again, and now they match.`]
+          : c.status === "failed"
+            ? [TriangleAlert, "text-amber-600 dark:text-amber-400", `${phase}: ${shots(c.issues.length)} still don't match: ${c.issues.map((i) => `${film.plan?.shots.find((s) => s.id === i.shot)?.title || i.shot}: ${i.note}`).join(" · ")}`]
+            : [ScanSearch, "text-muted-foreground", `${phase} · continuity: ${c.note ?? "not checked."}`];
+  return (
+    <p className={cn("flex items-start gap-2 text-[13px]", tone)} title={c.note ?? undefined}>
+      <Icon className={cn("mt-0.5 size-4 shrink-0", c.status === "running" && "animate-spin")} />
+      <span className="min-w-0">{text}</span>
+    </p>
+  );
+}
 
 function Stepper({ film, onGo }: { film: Film; onGo: (stage: FilmStage) => void }) {
   const stages = stagesOf(film.kind);

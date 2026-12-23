@@ -32,6 +32,8 @@ export default defineConfig({
       "/remocn-thumbs": { target: BACKEND, changeOrigin: true },
     },
   },
+  // 3D Studio's script and code-editor workers load modules
+  worker: { format: "es" },
   build: {
     outDir: "dist",
     chunkSizeWarningLimit: 2000,

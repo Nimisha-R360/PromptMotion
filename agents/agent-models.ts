@@ -51,7 +51,7 @@ export async function setAgentModel(id: AgentId, choice: AgentModelChoice | null
 }
 
 /** Calls made through chatJson without an explicit agent are attributed by what they are for. */
-const PURPOSE_AGENT: Partial<Record<UsagePurpose, AgentId>> = { director: "director", outline: "planner", design: "animation", narration: "narrator", memory: "memory" };
+const PURPOSE_AGENT: Partial<Record<UsagePurpose, AgentId>> = { director: "director", outline: "planner", design: "animation", narration: "narrator", memory: "memory", film: "film-director" };
 export const agentForPurpose = (purpose: UsagePurpose | undefined): AgentId | null => (purpose ? (PURPOSE_AGENT[purpose] ?? null) : null);
 
 export type CloudTarget = { provider: CloudProvider; apiKey: string | null; model: string; effort: Effort | null };

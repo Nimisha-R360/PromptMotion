@@ -211,3 +211,36 @@ export interface AdminAccount {
   /** hasn't chosen their own password yet */
   mustChangePassword: boolean;
 }
+
+// ───────────── Agents tab: the agents' flow and each agent's model ─────────────
+
+/** A model an agent can be set to: a language model (local or cloud), a vision model, or an image / video model. */
+export interface AgentModelOption {
+  provider: string;
+  modelId: string;
+  name: string;
+}
+
+/** One agent of the flow (lib/agent-registry.ts), with the model it runs on. */
+export interface AdminAgent {
+  id: string;
+  name: string;
+  kind: "llm" | "vision" | "image" | "video" | "step";
+  layer: "api" | "service" | "subagent" | "memory";
+  service?: "character" | "video" | "film";
+  role: string;
+  /** what runs when no model is chosen: selected · aux · vision · media · none */
+  defaultModel: "selected" | "aux" | "vision" | "media" | "none";
+  /** the agents it hands its work to */
+  next: string[];
+  /** the admin's choice for this agent (null: its default) */
+  choice: { provider: string; model: string } | null;
+  /** what it runs on right now (null: nothing, e.g. no model that can see is set up, or a step with no model) */
+  effective: { provider: string; model: string } | null;
+}
+
+export interface AdminAgents {
+  agents: AdminAgent[];
+  /** what each kind of agent can be set to (only providers with an API key; enabled catalog models) */
+  options: { llm: AgentModelOption[]; vision: AgentModelOption[]; image: AgentModelOption[]; video: AgentModelOption[] };
+}

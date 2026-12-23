@@ -13,6 +13,7 @@ import { creditLimitReason } from "@/lib/admin/credits";
 import { createTask, download, KieError, kieCredits, taskInfo, uploadFile } from "@/lib/kie/client";
 import { speak } from "@/lib/voice/tts";
 import { checkItem } from "./check";
+import { checkPhase, continuitySheet } from "./continuity";
 import { GRAPHIC_MODEL, graphicItem } from "./graphic";
 import { PRACTICE_MODEL, practiceItem, practiceMode } from "./practice";
 import {
@@ -21,6 +22,10 @@ import {
   checksRunning,
   chooseItem,
   chosenItem,
+  claimContinuity,
+  continuityNextRound,
+  finishContinuity,
+  openContinuity,
   filmDir,
   finalUsage,
   getFilm,
@@ -182,6 +187,13 @@ export async function startStep(filmId: string, kind: FilmItemKind, targets: str
         credits: standIn || j.graphic ? 0 : j.credits,
       }),
     );
+  // a whole phase of a film (every filmed shot's storyboard picture, or video) is looked at by the continuity tool when
+  // it's done: opened now, so the app waits for that look before it starts the next phase. Making one shot again
+  // isn't a phase: nothing else is looked at or made again then.
+  if (film.kind === "film" && film.plan && (kind === "frame" || kind === "clip")) {
+    const filmed = film.plan.shots.filter((s) => !isScreenShot(s) && !isGraphicShot(s)).map((s) => s.id);
+    if (filmed.length && filmed.every((id) => targets.includes(id))) await claimContinuity(filmId, kind).catch(() => undefined);
+  }
   // in the background, a few at a time; a shot's frame waits for the frame of the shot before it in the same place
   // (it continues from that picture), so frames run as chains
   if (kind === "frame" && film.plan && film.kind === "film") {
@@ -229,6 +241,8 @@ async function runItem(film: Film, row: FilmItemRow, userId: string | null = nul
     running.delete(row.id);
   }
   await afterMade(film, row.id, userId);
+  // the last storyboard picture or video of a phase: the continuity tool looks at the whole phase
+  await phaseMade(film.id, row.kind, userId);
 }
 
 async function makeItem(film: Film, row: FilmItemRow, userId: string | null) {
@@ -330,6 +344,97 @@ export async function startCheck(filmId: string, itemId: string): Promise<boolea
   return true;
 }
 
+// ───────────── the continuity tool (lib/film/continuity.ts) ─────────────
+
+declare global {
+  /** phases this server process is looking at ("filmId:kind") */
+  var __pmFilmPhase: Set<string> | undefined;
+}
+const phaseBusy = (globalThis.__pmFilmPhase ??= new Set());
+
+/**
+ * An item of a film finished (made, checked, maybe made again by the checker). When it was the last of a phase that
+ * the continuity tool has open, look at the whole phase:
+ *  - round 1: each flagged shot is made once more with the fix (within the credit limits), and the phase stays open;
+ *    the last of those makes calls this again
+ *  - round 2 (or nothing could be made again): what's left is only reported on the shots, and the phase closes, so
+ *    the app moves on to the next phase.
+ */
+async function phaseMade(filmId: string, kind: string, userId: string | null) {
+  if (kind !== "frame" && kind !== "clip") return;
+  const key = `${filmId}:${kind}`;
+  if (phaseBusy.has(key)) return;
+  phaseBusy.add(key);
+  let remakes: (() => Promise<void>)[] = [];
+  try {
+    const open = await openContinuity(filmId, kind);
+    if (!open) return;
+    const film = await getFilm(filmId);
+    if (!film || film.kind !== "film") return void (await finishContinuity(open.id, "skipped", [], "Not an AI video."));
+    // still being made or checked: the last one to finish looks
+    if (film.items.some((i) => i.kind === kind && (i.status === "running" || running.has(i.id) || checking.has(i.id)))) return;
+    const r = await checkPhase(film, kind);
+    if (r.status !== "failed") return void (await finishContinuity(open.id, r.status === "passed" && open.round > 1 ? "fixed" : r.status, [], r.note));
+    const what = kind === "frame" ? "storyboard picture" : "video";
+    if (open.round > 1) {
+      // already made again once: only reported now
+      for (const i of r.issues) {
+        const row = await chosenItem(film.id, kind, i.shot);
+        if (row) await noteCheck(row.id, `Continuity: ${i.note}`);
+      }
+      return void (await finishContinuity(open.id, "failed", r.issues, `Still not consistent after one fix: ${r.issues.length} ${what}${r.issues.length === 1 ? "" : "s"}. Check them, or make them again with Fix it.`));
+    }
+    const notMade: string[] = [];
+    for (const i of r.issues) {
+      const row = await chosenItem(film.id, kind, i.shot);
+      if (!row) continue;
+      const again = await continuityRemake(film, row, i.fix, userId);
+      if (typeof again === "string") {
+        notMade.push(again);
+        await noteCheck(row.id, `Continuity: ${i.note}. Not made again: ${again}`);
+      } else {
+        await noteCheck(row.id, `Continuity: ${i.note}. Made again automatically with the fix.`);
+        remakes.push(again);
+      }
+    }
+    if (!remakes.length)
+      return void (await finishContinuity(open.id, "failed", r.issues, `${r.issues.length} ${what}${r.issues.length === 1 ? "" : "s"} not consistent; not made again: ${[...new Set(notMade)].join(" ")}`.trim()));
+    await continuityNextRound(open.id, r.issues, `Making ${remakes.length} ${what}${remakes.length === 1 ? "" : "s"} again so the characters and objects match.`);
+  } catch (e) {
+    // the tool never breaks making things: the phase closes as not checked
+    const open = await openContinuity(filmId, kind).catch(() => null);
+    if (open) await finishContinuity(open.id, "skipped", [], `The check couldn't run: ${(e as Error).message}`).catch(() => undefined);
+    remakes = [];
+  } finally {
+    phaseBusy.delete(key);
+  }
+  // after the lock is released: the last of these looks at the phase again (round 2)
+  if (remakes.length) await Promise.all(remakes.map((f) => f()));
+}
+
+/**
+ * Make a flagged storyboard picture or video once more with the continuity tool's fix. Returns how to run it, or why
+ * it isn't made again (already made again once, a newer version exists, a credit limit or the balance).
+ */
+async function continuityRemake(film: Film, row: FilmItemRow, fix: string, userId: string | null): Promise<(() => Promise<void>) | string> {
+  if (row.based_on) return "it was already made again once.";
+  if (await hasNewerVersion(row)) return "a newer version exists.";
+  const shot = film.plan?.shots.find((s) => s.id === row.target);
+  if (!shot) return "the shot is no longer in the shot list.";
+  const kind = row.kind as "frame" | "clip";
+  const credits = estimateCredits(kind, film.settings, shot);
+  const payer = userId ?? (await payerOf(row.id));
+  const why =
+    (await creditLimitReason({ userId: payer, filmId: film.id, estimate: credits })) ??
+    (await kieCredits().then(
+      (balance) => (balance < credits ? "the kie.ai balance is too low." : null),
+      () => "the kie.ai balance couldn't be checked.",
+    ));
+  if (why) return why;
+  const again = await insertItem({ filmId: film.id, kind, target: row.target, status: "running", source: "kie", model: modelOf(kind, film.settings), credits, basedOn: row.id, feedback: fix.slice(0, 400) });
+  return () => runItem(film, again, payer);
+}
+
 // refusals from the gateway (unsafe prompt, quota reached) are shown as they are
 const message = (e: unknown) => (e instanceof KieError || e instanceof FilmError || e instanceof ActionError ? e.message : `Something went wrong: ${(e as Error).message}`.slice(0, 400));
 
@@ -419,14 +524,18 @@ async function requestFor(film: Film, row: FilmItemRow): Promise<{ model: string
     const prev = previousInPlace(plan, shot.id);
     const prevFrame = prev ? await chosenItem(film.id, "frame", prev.id) : null;
     if (prevFrame) refs.push(await remoteUrl(film.id, prevFrame.id));
-    // made again because the checker found a problem: what the corrected picture must show
-    const prompt = `${framePrompt(film.style, film.aspect, shot, plan.characters, refIds, !!prevFrame)}${row.feedback ? ` Important: ${row.feedback}` : ""}`;
+    // the continuity sheet (who and what carries over from the shot before); made again because a check found a
+    // problem: what the corrected picture must show
+    const sheet = continuitySheet(plan, shot);
+    const prompt = `${framePrompt(film.style, film.aspect, shot, plan.characters, refIds, !!prevFrame)}${sheet ? ` ${sheet}` : ""}${row.feedback ? ` Important: ${row.feedback}` : ""}`;
     return { ...imageRequest(s.imageModel, prompt, refs, film.aspect), label: IMAGE_MODELS[s.imageModel].label, prompt };
   }
   if (row.kind === "clip") {
     const frame = await chosenItem(film.id, "frame", shot.id);
     if (!frame) throw new FilmError(409, "no_frame", "Make and choose this shot's first frame first.");
-    const prompt = clipPrompt(film.style, shot, plan.characters);
+    // the continuity sheet; made again by the continuity tool: what the corrected video must show
+    const sheet = continuitySheet(plan, shot);
+    const prompt = `${clipPrompt(film.style, shot, plan.characters)}${sheet ? ` ${sheet}` : ""}${row.feedback ? ` Important: ${row.feedback}` : ""}`;
     return { ...videoRequest(s.videoModel, prompt, await remoteUrl(film.id, frame.id), shot.seconds, film.aspect), label: VIDEO_MODELS[s.videoModel].label, prompt };
   }
   const text = shot.narration.trim();
@@ -550,4 +659,6 @@ export async function resumeFilm(filmId: string) {
   }
   // checks cut off by a restart are done again (only reported: nothing is made again automatically this late)
   for (const row of await checksRunning(filmId)) if (!running.has(row.id)) void afterMade(film, row.id, null, false);
+  // a phase the continuity tool had open when the server stopped: looked at now if nothing of it is still being made
+  for (const kind of ["frame", "clip"] as const) void phaseMade(filmId, kind, null);
 }

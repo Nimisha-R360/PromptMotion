@@ -2,7 +2,7 @@ import "server-only";
 import { nanoid } from "nanoid";
 import { exec, one, query, tx } from "@/lib/db";
 import { sceneFrom } from "./ops";
-import { EMPTY_SCENE, type Design, type DesignMessage, type DesignSummary, type Scene } from "./scene-types";
+import { EMPTY_SCENE, type Design, type DesignMessage, type DesignSummary, type DesignVersion, type Scene } from "./scene-types";
 
 /** 3D Studio · a user's designs, their saved scene versions and their chat (tables from migration 024_studio3d). */
 
@@ -25,14 +25,17 @@ interface Row {
   title: string;
   scene: unknown;
   version: number;
+  rev: number;
   created_at: string;
   updated_at: string;
 }
+const COLUMNS = "id, title, scene, version, rev, created_at, updated_at";
 const toDesign = (r: Row): Design => ({
   id: r.id,
   title: r.title,
   scene: sceneFrom(r.scene, EMPTY_SCENE),
   version: r.version,
+  rev: r.rev,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -55,7 +58,7 @@ export async function createDesign(userId: string, title: string): Promise<Desig
   const scene = JSON.stringify(EMPTY_SCENE);
   return tx(async (db) => {
     const row = await one<Row>(
-      `INSERT INTO studio3d_designs (id, user_id, title, scene) VALUES ($1, $2, $3, $4::jsonb) RETURNING id, title, scene, version, created_at, updated_at`,
+      `INSERT INTO studio3d_designs (id, user_id, title, scene) VALUES ($1, $2, $3, $4::jsonb) RETURNING ${COLUMNS}`,
       [id, userId, name, scene],
       db,
     );
@@ -65,7 +68,7 @@ export async function createDesign(userId: string, title: string): Promise<Desig
 }
 
 export async function getDesign(userId: string, id: string): Promise<Design | null> {
-  const row = await one<Row>(`SELECT id, title, scene, version, created_at, updated_at FROM studio3d_designs WHERE id = $1 AND user_id = $2`, [id, userId]);
+  const row = await one<Row>(`SELECT ${COLUMNS} FROM studio3d_designs WHERE id = $1 AND user_id = $2`, [id, userId]);
   return row ? toDesign(row) : null;
 }
 
@@ -73,7 +76,7 @@ export async function renameDesign(userId: string, id: string, title: string): P
   const name = cleanTitle(title);
   if (!name) throw new DesignError(400, "invalid_title", "Give the design a name.");
   const row = await one<Row>(
-    `UPDATE studio3d_designs SET title = $3, updated_at = now() WHERE id = $1 AND user_id = $2 RETURNING id, title, scene, version, created_at, updated_at`,
+    `UPDATE studio3d_designs SET title = $3, updated_at = now() WHERE id = $1 AND user_id = $2 RETURNING ${COLUMNS}`,
     [id, userId, name],
   );
   return row ? toDesign(row) : null;
@@ -83,19 +86,57 @@ export async function deleteDesign(userId: string, id: string): Promise<boolean>
   return (await exec(`DELETE FROM studio3d_designs WHERE id = $1 AND user_id = $2`, [id, userId])) > 0;
 }
 
-/** Save a new scene as the design's next version. */
-export async function saveScene(userId: string, id: string, scene: Scene, note: string): Promise<Design> {
-  return tx(async (db) => {
+const STALE = "This design was changed somewhere else (another tab?). Reload it to get the newest version.";
+/** nothing was updated: the design is gone, or it was saved since `rev` */
+async function notSaved(userId: string, id: string): Promise<DesignError> {
+  return (await getDesign(userId, id)) ? new DesignError(409, "stale", STALE) : new DesignError(404, "not_found", "Design not found");
+}
+
+/** Save an edit made in the editor (no new version). `rev`: the save it was made from; a newer one refuses it. */
+export async function autosave(userId: string, id: string, scene: Scene, rev: number): Promise<{ rev: number }> {
+  const row = await one<{ rev: number }>(
+    `UPDATE studio3d_designs SET scene = $3::jsonb, rev = rev + 1, updated_at = now() WHERE id = $1 AND user_id = $2 AND rev = $4 RETURNING rev`,
+    [id, userId, JSON.stringify(scene), rev],
+  );
+  if (!row) throw await notSaved(userId, id);
+  return row;
+}
+
+/** Save a new scene as the design's next version. `rev`: as in autosave. */
+export async function saveScene(userId: string, id: string, scene: Scene, note: string, rev: number): Promise<Design> {
+  const saved = await tx(async (db) => {
+    const json = JSON.stringify(scene);
     const row = await one<Row>(
-      `UPDATE studio3d_designs SET scene = $3::jsonb, version = version + 1, updated_at = now()
-        WHERE id = $1 AND user_id = $2 RETURNING id, title, scene, version, created_at, updated_at`,
-      [id, userId, JSON.stringify(scene)],
+      `UPDATE studio3d_designs SET scene = $3::jsonb, version = version + 1, rev = rev + 1, updated_at = now()
+        WHERE id = $1 AND user_id = $2 AND rev = $4 RETURNING ${COLUMNS}`,
+      [id, userId, json, rev],
       db,
     );
-    if (!row) throw new DesignError(404, "not_found", "Design not found");
-    await exec(`INSERT INTO studio3d_versions (design_id, version, scene, note) VALUES ($1, $2, $3::jsonb, $4)`, [id, row.version, JSON.stringify(scene), note.slice(0, 200)], db);
-    return toDesign(row);
+    if (row) await exec(`INSERT INTO studio3d_versions (design_id, version, scene, note) VALUES ($1, $2, $3::jsonb, $4)`, [id, row.version, json, note.slice(0, 200)], db);
+    return row;
   });
+  if (!saved) throw await notSaved(userId, id);
+  return toDesign(saved);
+}
+
+/** The design's saved versions, newest first. */
+export async function listVersions(designId: string): Promise<DesignVersion[]> {
+  const rows = await query<{ version: number; note: string; objects: number; created_at: string }>(
+    `SELECT version, note, jsonb_array_length(scene->'objects') AS objects, created_at FROM studio3d_versions WHERE design_id = $1 ORDER BY version DESC LIMIT 200`,
+    [designId],
+  );
+  return rows.map((r) => ({ version: r.version, note: r.note, objects: r.objects, createdAt: r.created_at }));
+}
+
+/** Go back to a saved version: what is there now is kept as a version first, then the old scene becomes the newest one. */
+export async function restoreVersion(userId: string, id: string, version: number, rev: number): Promise<Design> {
+  const design = await getDesign(userId, id);
+  if (!design) throw new DesignError(404, "not_found", "Design not found");
+  if (design.rev !== rev) throw new DesignError(409, "stale", STALE);
+  const old = await one<{ scene: unknown }>(`SELECT scene FROM studio3d_versions WHERE design_id = $1 AND version = $2`, [id, version]);
+  if (!old) throw new DesignError(404, "not_found", "That version doesn't exist.");
+  const kept = await saveScene(userId, id, design.scene, `before going back to v${version}`, rev);
+  return saveScene(userId, id, sceneFrom(old.scene, EMPTY_SCENE), `back to v${version}`, kept.rev);
 }
 
 interface MessageRow {

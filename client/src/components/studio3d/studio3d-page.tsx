@@ -64,7 +64,7 @@ function DesignList({ onOpen }: { onOpen: (id: string) => void }) {
       <div className="flex items-center gap-3">
         <div className="flex-1">
           <h1 className="text-xl font-semibold tracking-tight">3D Studio</h1>
-          <p className="text-sm text-muted-foreground">Describe a building, a site, a product or any scene: the agent builds it in 3D, and you can walk through it.</p>
+          <p className="text-sm text-muted-foreground">Build a place, a product or a game: by hand, or by describing it to the agent. Then play it, share it or take it with you.</p>
         </div>
         <Button onClick={create} disabled={creating}>
           {creating ? <Loader2 className="animate-spin" /> : <Plus />} New design
@@ -79,7 +79,7 @@ function DesignList({ onOpen }: { onOpen: (id: string) => void }) {
         <button type="button" onClick={create} disabled={creating} className="flex flex-col items-center gap-3 rounded-xl border border-dashed p-12 text-center transition-colors hover:border-primary/40 hover:bg-accent/40">
           <Box className="size-8 text-primary" />
           <span className="font-medium">Start your first 3D design</span>
-          <span className="text-sm text-muted-foreground">An empty ground plane and a chat with the 3D agent.</span>
+          <span className="text-sm text-muted-foreground">An empty ground, the tools to build on it, and a chat with the 3D agent.</span>
         </button>
       ) : (
         <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">

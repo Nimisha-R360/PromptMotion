@@ -18,6 +18,8 @@ import {
   type FilmChatMessage,
   type FilmCheck,
   type FilmCheckIssue,
+  type FilmContinuity,
+  type FilmContinuityIssue,
   type FilmItem,
   type FilmItemKind,
   type FilmKind,
@@ -194,9 +196,84 @@ export async function getFilm(id: string): Promise<Film | null> {
     stage: (stagesOf(kindOf(f.kind)).includes(f.stage as FilmStage) ? f.stage : "plan") as FilmStage,
     chat: parseChat(f.chat),
     exported: await exported(id),
+    ...(kindOf(f.kind) === "film" ? { continuity: await continuityOf(id) } : {}),
     createdAt: f.created_at,
     updatedAt: f.updated_at,
   };
+}
+
+// ───────────── the continuity tool's results (lib/film/continuity.ts) ─────────────
+
+interface ContinuityRow {
+  id: string;
+  film_id: string;
+  phase: FilmContinuity["phase"];
+  status: FilmContinuity["status"];
+  round: number;
+  issues: FilmContinuityIssue[] | null;
+  note: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+/** a "running" look older than this was cut off (the server restarted): it no longer holds the film back */
+export const CONTINUITY_STALE_MS = 20 * 60_000;
+
+/** the latest look at each phase of a film */
+export async function continuityOf(filmId: string): Promise<FilmContinuity[]> {
+  const rows = await query<ContinuityRow>(
+    `SELECT DISTINCT ON (phase) * FROM film_continuity WHERE film_id = $1 ORDER BY phase, created_at DESC`,
+    [filmId],
+  ).catch(() => [] as ContinuityRow[]);
+  return rows.map((r) => ({
+    phase: r.phase,
+    status: r.status === "running" && Date.now() - Date.parse(r.created_at) > CONTINUITY_STALE_MS ? "skipped" : r.status,
+    round: r.round,
+    issues: r.issues ?? [],
+    note: r.status === "running" && Date.now() - Date.parse(r.created_at) > CONTINUITY_STALE_MS ? "It was cut off (the server restarted)." : r.note,
+    createdAt: r.created_at,
+    finishedAt: r.finished_at,
+  }));
+}
+
+/** the phase's look that is open (being made or checked), if any */
+export const openContinuity = (filmId: string, phase: FilmContinuity["phase"]) =>
+  one<ContinuityRow>(
+    `SELECT * FROM film_continuity WHERE film_id = $1 AND phase = $2 AND status = 'running' AND created_at > now() - make_interval(secs => $3) ORDER BY created_at DESC LIMIT 1`,
+    [filmId, phase, CONTINUITY_STALE_MS / 1000],
+  );
+
+/** open a look at a phase (the phase is starting); an open one is kept */
+export async function claimContinuity(filmId: string, phase: FilmContinuity["phase"]): Promise<string> {
+  const open = await openContinuity(filmId, phase);
+  if (open) return open.id;
+  const id = nanoid(12);
+  await exec(`INSERT INTO film_continuity (id, film_id, phase, status) VALUES ($1, $2, $3, 'running')`, [id, filmId, phase]);
+  return id;
+}
+
+/** the flagged shots are being made again: the next look is the second (and last) round */
+export const continuityNextRound = (id: string, issues: FilmContinuityIssue[], note: string) =>
+  exec(`UPDATE film_continuity SET round = 2, issues = $2, note = $3 WHERE id = $1`, [id, issues.length ? JSON.stringify(issues) : null, note.slice(0, 500)]);
+
+export const finishContinuity = (id: string, status: Exclude<FilmContinuity["status"], "running">, issues: FilmContinuityIssue[], note: string | null) =>
+  exec(`UPDATE film_continuity SET status = $2, issues = $3, note = $4, finished_at = now() WHERE id = $1`, [
+    id,
+    status,
+    issues.length ? JSON.stringify(issues) : null,
+    note?.slice(0, 500) ?? null,
+  ]);
+
+/** a finished look (the final check of the put-together film) */
+export async function saveContinuity(filmId: string, phase: FilmContinuity["phase"], status: Exclude<FilmContinuity["status"], "running">, issues: FilmContinuityIssue[], note: string | null) {
+  await exec(`INSERT INTO film_continuity (id, film_id, phase, status, issues, note, finished_at) VALUES ($1, $2, $3, $4, $5, $6, now())`, [
+    nanoid(12),
+    filmId,
+    phase,
+    status,
+    issues.length ? JSON.stringify(issues) : null,
+    note?.slice(0, 500) ?? null,
+  ]);
 }
 
 export async function createFilm(v: { kind?: FilmKind; title: string; brief: string; style: FilmStyle; aspect: FilmAspect; settings?: Partial<FilmSettings>; userId: string }): Promise<Film> {

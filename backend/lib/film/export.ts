@@ -6,11 +6,12 @@ import { promisify } from "node:util";
 import { checkFfmpeg, ffmpeg } from "@/lib/mp4/ffmpeg";
 import { brandAsset, getBrand } from "@/lib/brand";
 import { filmMusic } from "@/lib/brand-types";
-import { chosenItem, filmDir, getFilm } from "./data";
+import { checkFinal } from "./continuity";
+import { chosenItem, filmDir, getFilm, saveContinuity } from "./data";
 import { FilmError, probeSeconds } from "./generate";
 import { graphicBackdrop, renderGraphic } from "./graphic";
 import { clipVolume, END_CARD_SECONDS, filterGraph, overlayAss, timeline, VOICE_LEAD, VOICE_TAIL, type TimelineShot } from "./timeline";
-import { isScreenShot } from "./types";
+import { isScreenShot, type Film } from "./types";
 
 /**
  * The finished film: each shot's chosen clip in order (or the brand's app screen it shows), held on its last picture
@@ -63,6 +64,8 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
     /** ffmpeg's input options for each shot's clip or still picture */
     const clips: string[][] = [];
     const voices: string[] = [];
+    /** the shot each entry of `shots` is (for the final check) */
+    const shotIds: string[] = [];
     const missing: string[] = [];
     const warnings: string[] = [];
     const voiceOf = async (shotId: string, narration: string) => {
@@ -83,6 +86,7 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
         if (shot.narration.trim() && !voice.seconds) warnings.push(`"${shot.title}" has narration but no voice yet, so it's silent.`);
         const length = Math.max(shot.seconds, voice.seconds ? VOICE_LEAD + voice.seconds + VOICE_TAIL : 0);
         shots.push({ clip: length, voice: voice.seconds, narration: shot.narration, clipVolume: 0, still: true, onScreen: shot.onScreen });
+        shotIds.push(shot.id);
         clips.push(["-loop", "1", "-framerate", "30", "-t", length.toFixed(3), "-i", screen.file]);
         if (voice.seconds) voices.push(voice.file!);
         continue;
@@ -112,6 +116,7 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
       const volume = clipVolume({ dialogue, narration: voiceLen > 0, clipSound: film.settings.clipSound, hasAudio: (dialogue || film.settings.clipSound) && (await hasAudio(clip.file)) });
       if (dialogue && !volume) warnings.push(`The video of "${shot.title}" came without sound, so its lines can't be heard. Make it again.`);
       shots.push({ clip: clipLen, voice: voiceLen, narration: shot.narration, clipVolume: volume, onScreen: shot.onScreen, ...(shot.graphic ? { graphic: true } : {}) });
+      shotIds.push(shot.id);
       clips.push(["-i", clip.file]);
       if (voiceLen) voices.push(voice.file!);
     }
@@ -198,8 +203,28 @@ export async function exportFilm(filmId: string): Promise<FilmExport> {
     }
     await fs.promises.rename(part, out);
     const bytes = (await fs.promises.stat(out)).size;
+    // the critic's look at the finished film: one moment from the middle of each shot; its findings come with the export
+    warnings.push(...(await finalCheck(film, out, entries.map((e, i) => ({ shot: shotIds[i], at: e.start + Math.min(e.duration, shots[i].clip) / 2 })))));
     return { file: out, seconds: Math.round(total * 10) / 10, bytes, shots: shots.length, missing, warnings };
   } finally {
     exporting.delete(filmId);
+  }
+}
+
+/**
+ * The critic's look at the finished film (lib/film/continuity.ts checkFinal): saved as the film's "final" continuity
+ * result, and turned into lines shown with the export. It never stops the export: the MP4 is already made.
+ */
+async function finalCheck(film: Film, file: string, moments: { shot: string; at: number }[]): Promise<string[]> {
+  try {
+    const r = await checkFinal(film, file, moments);
+    await saveContinuity(film.id, "final", r.status, r.issues, r.note);
+    const title = (id: string) => film.plan?.shots.find((s) => s.id === id)?.title || id;
+    if (r.status === "failed") return r.issues.map((i) => `Final check · "${title(i.shot)}": ${i.note}`);
+    if (r.status === "skipped" && r.note) return [`The finished film wasn't checked: ${r.note}`];
+    return [];
+  } catch (e) {
+    console.warn(`[film] final check failed on ${film.id}:`, (e as Error).message);
+    return [];
   }
 }

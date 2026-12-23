@@ -1,4 +1,4 @@
-import type { AdminAccount, AdminOverview, AdminUsers, AiModel, CreditLimits, CreditStatus, ModelKind, ProviderKey, PublicModel, TokenLimit } from "@backend/lib/admin/types";
+import type { AdminAccount, AdminAgents, AdminOverview, AdminUsers, AiModel, CreditLimits, CreditStatus, ModelKind, ProviderKey, PublicModel, TokenLimit } from "@backend/lib/admin/types";
 import type { LlmEffort, LlmProvider, LlmSettings } from "@/lib/api";
 
 /**
@@ -68,6 +68,10 @@ export const adminApi = {
   saveKey: (provider: string, apiKey: string) => call<{ data: ProviderKey[] }>("/api/admin/keys", send("PATCH", { provider, apiKey })).then((r) => r.data),
   /** the agents' model (validated with a real request for cloud models) */
   setAgent: (body: { provider: LlmProvider; model?: string; effort?: LlmEffort }) => call<LlmSettings>("/api/admin/agent", send("PATCH", body)),
+  /** Agents tab: the agents' flow, each one's model, and what each kind can be set to */
+  agents: () => call<AdminAgents>("/api/admin/agents"),
+  /** one agent's own model (a cloud model is checked with a real request first), or back to its default */
+  setAgentModel: (id: string, body: { provider: string; model: string } | { reset: true }) => call<AdminAgents>("/api/admin/agents", send("PATCH", { id, ...body })),
 };
 
 /** The enabled models of the catalog (public: what the studio's pickers offer). */

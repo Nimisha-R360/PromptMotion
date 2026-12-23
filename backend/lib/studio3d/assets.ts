@@ -54,11 +54,39 @@ export const listAssets = (): AssetInfo[] => load().list.map(toInfo);
 export const assetSize = (id: string): Vec3 | null => load().byId.get(id)?.size ?? null;
 export const assetCategories = (): string[] => [...new Set(load().list.map((a) => a.category))].sort();
 
+/** a library model's file and folder inside ASSETS_DIR (its textures are next to it) */
+export const assetEntry = (id: string): { file: string; dir: string } | null => {
+  const a = load().byId.get(id);
+  return a ? { file: a.file, dir: path.dirname(a.file) } : null;
+};
+
 const words = (s: string) => s.toLowerCase().match(/[a-z]{3,}/g) ?? [];
 const stem = (w: string) => w.replace(/(ies|es|s)$/, "");
 
+/** what a place is furnished with, in the words of the models' names: "a villa" never says "sofa" */
+const SITTING = "sofa armchair arm lounge coffee ottoman shelf bookshelf television console rug lamp chandelier picture potted vase pillows";
+const SLEEPING = "bed nightstand drawer cabinet mirror lamp picture";
+const EATING = "dining table chair stool chandelier bowl vase stove kettle pot pan";
+const WORKING = "desk office chair laptop shelves lamp drawer";
+const GARDEN = "shrub fern flower planter potted bench picnic outdoor rock stone boulder street lantern watering";
+const PLACES: [RegExp, string][] = [
+  [/\b(villa|house|home|apartment|flat|mansion|cottage|cabin|interior|furnish\w*|furniture)\b/i, `${SITTING} ${SLEEPING} ${EATING}`],
+  [/\b(living|lounge|hall|lobby)\b/i, SITTING],
+  [/\b(bed ?rooms?|hotel)\b/i, SLEEPING],
+  [/\b(kitchen|dining|restaurant|caf[eé]|bar)\b/i, EATING],
+  [/\b(office|study|class ?room|school|library)\b/i, WORKING],
+  [/\b(villa|garden|park|yard|courtyard|terrace|patio|green\w*|landscap\w*|forest|nature|plants?)\b/i, GARDEN],
+  [/\b(street|city|town|road)\b/i, "street bench hydrant trash utility"],
+];
+/** up to three models for each thing a place needs, a kind at a time so that none crowds out another */
+function fitting(text: string): IndexEntry[] {
+  const kinds = [...new Set(PLACES.flatMap(([place, things]) => (place.test(text) ? things.split(" ") : [])))];
+  const lists = kinds.map((k) => load().list.filter((a) => words(a.name).map(stem).includes(stem(k))).slice(0, 3));
+  return [0, 1, 2].flatMap((i) => lists.flatMap((l) => (l[i] ? [l[i]] : [])));
+}
+
 /**
- * Library assets that match a request's words (name, tags, category), best first. Used to show the agent only the
+ * Library assets that match a request's words (name, tags, category), best first, then those that fit the place it is about. Used to show the agent only the
  * assets that may be relevant, plus the ones already in the scene.
  */
 export function searchAssets(text: string, limit = 40): AssetInfo[] {
@@ -73,7 +101,7 @@ export function searchAssets(text: string, limit = 40): AssetInfo[] {
     })
     .filter((x) => x.score > 0)
     .sort((x, y) => y.score - x.score);
-  return scored.slice(0, limit).map((x) => toInfo(x.a));
+  return [...new Set([...scored.slice(0, limit).map((x) => x.a), ...fitting(text)])].slice(0, limit).map(toInfo);
 }
 
 export const assetById = (id: string): AssetInfo | null => {
@@ -89,6 +117,7 @@ const TYPES: Record<string, string> = {
   ".jpeg": "image/jpeg",
   ".png": "image/png",
   ".webp": "image/webp",
+  ".hdr": "image/vnd.radiance",
 };
 
 /** A file of the library (a model or one of its textures), or null when the path isn't one. */

@@ -272,8 +272,33 @@ export interface Film {
   chat: FilmChatMessage[];
   /** the finished MP4, when it has been put together */
   exported: { at: string; bytes: number } | null;
+  /** AI videos: the continuity tool's latest result per phase (lib/film/continuity.ts); missing: none yet */
+  continuity?: FilmContinuity[];
   createdAt: string;
   updatedAt: string;
+}
+
+/** a problem the continuity tool found in one shot */
+export interface FilmContinuityIssue {
+  /** the shot's id */
+  shot: string;
+  note: string;
+  /** what a corrected version must show */
+  fix: string;
+}
+
+/**
+ * The continuity tool's look at a whole phase of an AI video (every storyboard picture, or every video) or at the
+ * finished film. "running" while the phase is made or checked: the app waits for it before the next phase.
+ */
+export interface FilmContinuity {
+  phase: "frame" | "clip" | "final";
+  status: "running" | "passed" | "fixed" | "failed" | "skipped";
+  round: number;
+  issues: FilmContinuityIssue[];
+  note: string | null;
+  createdAt: string;
+  finishedAt: string | null;
 }
 
 export interface FilmSummary {
